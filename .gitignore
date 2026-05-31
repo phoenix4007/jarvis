@@ -1,0 +1,9 @@
+.env
+.env.*
+data/
+secrets/
+.credentials/
+*.log
+__pycache__/
+.pytest_cache/
+.venv/
