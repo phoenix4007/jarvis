@@ -18,10 +18,11 @@ Two build agents, divided by budget, not by ego. Claude Code (Claude Pro) is **s
 | → Claude Code (scarce/critical) | → Codex (abundant/volume) |
 |---|---|
 | 1.1 core skeleton + event-log schema | Planning, Progress Log, "what's next" |
-| 1.6 memory system | 1.2–1.5 voice pipeline wiring |
-| 3.2 Risk Governor | 2.1–2.7 browser, search, Gmail, calendar, scout |
-| 3.3 backtester + strategy logic | 4.1–4.3 web UI, Telegram, heartbeat |
-| Hard debugging + review of the above | Docker/compose, config, general debugging |
+| 1.2 voice container + Piper TTS/audio passthrough | 1.3–1.5 voice pipeline wiring |
+| 1.6 memory system | 2.1–2.7 browser, search, Gmail, calendar, scout |
+| 3.2 Risk Governor | 4.1–4.3 web UI, Telegram, heartbeat |
+| 3.3 backtester + strategy logic | Docker/compose, config, general debugging |
+| Hard debugging + review of the above | UI/scaffolding around specialist modules |
 
 **Both coordinate through the repo, not through each other.** The Progress Log is shared state; Git is shared truth. Keep each task's write→test→fix loop inside ONE agent — never split it mid-task.
 
@@ -46,7 +47,7 @@ jarvis/
     ├── JARVIS_PRD_MVP.md
     └── JARVIS_BUILD_GUIDE.md
 ```
-**Kickoff:** open **Codex** first (planner). Tell it: *"Read CLAUDE.md/AGENTS.md, the PRD, the Build Guide, and PROGRESS_LOG.md. Confirm the working rules, roles, and conventions. Then plan Week 1 and write the precise spec for task 1.1 — but route 1.1 itself to Claude Code (it's a critical-skeleton task)."* Then run 1.1 in **Claude Code**, return to Codex for 1.2 onward.
+**Kickoff:** open **Codex** first (planner). Tell it: *"Read CLAUDE.md/AGENTS.md, the PRD, the Build Guide, and PROGRESS_LOG.md. Confirm the working rules, roles, and conventions. Then plan Week 1 and write the precise spec for task 1.1 — but route 1.1 itself to Claude Code (it's a critical-skeleton task)."* Then run 1.1 in **Claude Code**. Task 1.2 also routes to **Claude Code** by Fahad's preference; return to Codex for 1.3 onward unless PROGRESS_LOG says otherwise.
 
 ---
 

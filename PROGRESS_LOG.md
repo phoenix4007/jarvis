@@ -23,12 +23,12 @@
 
 - **Phase / Week:** Week 1 — Foundation
 - **Last completed:** Task 1.1 — core skeleton + event log + dockerized services (all healthy), committed + pushed (ffba7bd)
-- **Next task:** Week 1 task 1.2 — `voice` container, Piper TTS (route to Codex)
+- **Next task:** Week 1 task 1.2 — `voice` container, Piper TTS (route to Claude Code)
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. **Task 1.2** — build the `voice` container with audio passthrough (`/dev/snd` + Pulse/PipeWire socket); Piper TTS speaks a test phrase. Route to **Codex**.
+1. **Task 1.2** — build the `voice` container with audio passthrough (`/dev/snd` + Pulse/PipeWire socket); Piper TTS speaks a test phrase. Route to **Claude Code**.
 2. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
 3. Then 1.3 (Whisper STT) → 1.4 (Porcupine wake word) → 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
 
@@ -66,6 +66,17 @@
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
 
+### [2026-06-01] — [Week 1, Day 1] — Routing correction: task 1.2 belongs to Claude Code
+**Did:**
+- Updated the shared routing state so Week 1 task 1.2 (`voice` container + Piper TTS/audio passthrough) routes to Claude Code, not Codex.
+- Updated `CLAUDE.md`, `docs/JARVIS_BUILD_GUIDE.md`, and the top of this Progress Log so both agents see the same next-task owner.
+**Decisions:**
+- Fahad explicitly wants task 1.2 written by Claude Code.
+**State:** Task 1.1 remains complete and healthy; next implementation task is unchanged, but its owner is now Claude Code.
+**Blockers:** none
+**Next:** Task 1.2 — `voice` container + Piper TTS/audio passthrough, route to Claude Code.
+**Commits:** `d9b225f` Route task 1.2 to Claude Code
+
 ### [2026-06-01] — [Week 1, Day 1] — Task 1.1 done: skeleton + event log + dockerized services all healthy
 **Did:**
 - Scaffolded the repo per PRD §3: `core/` (config, db, event_log, llm_router, orchestrator, readiness, heartbeat, git_helper), `features/` with `base.py` Feature contract + stub `system` feature (`system.ping`), `skills/registry.py`, `interfaces/web/app.py`.
@@ -80,7 +91,7 @@
 - Readiness probe appends inside a transaction it rolls back — side-effect free, never pollutes the canonical log (test enforces this).
 **State:** `docker compose ps` shows all four services **healthy**. Web `/health`→`{ok}`, `/ready`→`{ready, vector_extension:true}`. Router dispatches a stub call. Push remains gated off.
 **Blockers:** none
-**Next:** Task 1.2 — `voice` container + Piper TTS (route to Codex).
+**Next:** Task 1.2 — `voice` container + Piper TTS (route to Claude Code).
 **Commits:** `ffba7bd` Task 1.1: core skeleton, event log, dockerized services with readiness healthchecks.
 
 ### [Day 0] — Project scoped — PRD, Build Guide, and this log created
