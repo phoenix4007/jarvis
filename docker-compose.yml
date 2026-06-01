@@ -1,0 +1,97 @@
+# JARVIS — task 1.1 scaffold. Every service has a real readiness healthcheck;
+# dependents wait on `service_healthy`. Acceptance is `healthy`, never `running`.
+
+services:
+  jarvis-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: jarvis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jarvis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
+      POSTGRES_DB: ${POSTGRES_DB:-jarvis}
+    volumes:
+      - jarvis-postgres-data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Ready = accepting connections AND the vector extension is present.
+      test:
+        - "CMD-SHELL"
+        - >-
+          pg_isready -U ${POSTGRES_USER:-jarvis} -d ${POSTGRES_DB:-jarvis}
+          && psql -U ${POSTGRES_USER:-jarvis} -d ${POSTGRES_DB:-jarvis} -tAc
+          "SELECT 1 FROM pg_extension WHERE extname='vector'" | grep -q 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  jarvis-redis:
+    image: redis:7-alpine
+    container_name: jarvis-redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  jarvis-core:
+    build: .
+    image: jarvis-app:latest
+    container_name: jarvis-core
+    restart: unless-stopped
+    command: ["python", "-m", "core.heartbeat"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jarvis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
+      POSTGRES_DB: ${POSTGRES_DB:-jarvis}
+      POSTGRES_HOST: jarvis-postgres
+      REDIS_HOST: jarvis-redis
+      JARVIS_GIT_PUSH_ENABLED: ${JARVIS_GIT_PUSH_ENABLED:-false}
+    depends_on:
+      jarvis-postgres:
+        condition: service_healthy
+      jarvis-redis:
+        condition: service_healthy
+    healthcheck:
+      # Ready = Postgres+Redis reachable, vector present, an event can append.
+      test: ["CMD", "python", "-m", "core.readiness"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+  jarvis-web:
+    # Reuses the image jarvis-core builds — same source, one build, no parallel
+    # export race on the shared tag.
+    image: jarvis-app:latest
+    container_name: jarvis-web
+    restart: unless-stopped
+    command: ["uvicorn", "interfaces.web.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jarvis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
+      POSTGRES_DB: ${POSTGRES_DB:-jarvis}
+      POSTGRES_HOST: jarvis-postgres
+      REDIS_HOST: jarvis-redis
+    ports:
+      - "8000:8000"
+    depends_on:
+      jarvis-postgres:
+        condition: service_healthy
+    healthcheck:
+      # Target /ready (not just /health) so healthy means it can serve.
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready').status==200 else 1)"
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  jarvis-postgres-data:
