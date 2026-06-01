@@ -21,17 +21,16 @@
 ## ⬛ WHERE I AM RIGHT NOW
 *(Claude Code updates these 3 lines at the end of every session.)*
 
-- **Phase / Week:** Pre-build — setup not started
-- **Last completed:** Nothing yet (project just scoped)
-- **Next task:** One-time setup (Build Guide §2), then Week 1 task 1.1
+- **Phase / Week:** Week 1 — Foundation
+- **Last completed:** Task 1.1 — core skeleton + event log + dockerized services (all healthy), committed + pushed (ffba7bd)
+- **Next task:** Week 1 task 1.2 — `voice` container, Piper TTS (route to Codex)
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. Install Docker Engine + Compose, Git, Claude Code CLI, Codex CLI
-2. Create private GitHub repo `jarvis`; gather GitHub PAT, Telegram bot token, Tavily key, Google OAuth creds, Exness demo login
-3. Create local repo `~/projects/jarvis` (Build Guide §2): baseline files in place, `ln -s CLAUDE.md AGENTS.md`, `.gitignore` excludes `.env`, commit + push
-4. Open **Codex** → kickoff message (Build Guide §1) → it plans Week 1 and routes task 1.1 to **Claude Code**
+1. **Task 1.2** — build the `voice` container with audio passthrough (`/dev/snd` + Pulse/PipeWire socket); Piper TTS speaks a test phrase. Route to **Codex**.
+2. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
+3. Then 1.3 (Whisper STT) → 1.4 (Porcupine wake word) → 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
 
 ---
 
@@ -66,6 +65,23 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-01] — [Week 1, Day 1] — Task 1.1 done: skeleton + event log + dockerized services all healthy
+**Did:**
+- Scaffolded the repo per PRD §3: `core/` (config, db, event_log, llm_router, orchestrator, readiness, heartbeat, git_helper), `features/` with `base.py` Feature contract + stub `system` feature (`system.ping`), `skills/registry.py`, `interfaces/web/app.py`.
+- uv packaging: `pyproject.toml` (Python 3.12 pinned, package=false) + generated and committed `uv.lock`; `Dockerfile` on official `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`, `uv sync --frozen`. uv runs in-container only — lockfile generated via a throwaway uv container, no host uv.
+- `docker-compose.yml`: `jarvis-postgres` (pgvector/pgvector:pg16), `jarvis-redis`, `jarvis-core`, `jarvis-web`. Real readiness healthchecks — postgres `pg_isready` + `vector` extension confirmed, redis `ping`, core append-an-event probe (`python -m core.readiness`), web `/ready` (reaches Postgres + vector). Dependents use `depends_on: condition: service_healthy`.
+- Event log: `db/init/001_event_log.sql` — lean immutable `events` table (id/event_type/actor/payload JSONB/occurred_at/correlation_id/causation_id/created_at); `vector` + `pgcrypto` enabled; triggers reject UPDATE/DELETE/TRUNCATE at the DB level. `append_event` / `query_events` API; append can join a caller transaction for atomic fact+embedding writes later.
+- LLM router stub: `complete(task_type, prompt)` dispatches via a one-line route table (code→claude_code, reasoning→claude, bulk→codex; default codex).
+- Auto-commit helper: real local `commit` under the JARVIS identity; `push` gated behind `JARVIS_GIT_PUSH_ENABLED=true`, never fires implicitly.
+- 22 tests, all passing inside Docker against live Postgres/Redis: feature discovery + tool registration, router stub, event append/query, vector+pgcrypto present, immutability (update/delete/truncate rejected), service readiness (core report + web /health & /ready), and a REAL local commit in an isolated temp repo with no push.
+**Decisions:**
+- `jarvis-web` reuses the image `jarvis-core` builds (single `build:`), avoiding a parallel buildx export race on the shared `jarvis-app:latest` tag.
+- Readiness probe appends inside a transaction it rolls back — side-effect free, never pollutes the canonical log (test enforces this).
+**State:** `docker compose ps` shows all four services **healthy**. Web `/health`→`{ok}`, `/ready`→`{ready, vector_extension:true}`. Router dispatches a stub call. Push remains gated off.
+**Blockers:** none
+**Next:** Task 1.2 — `voice` container + Piper TTS (route to Codex).
+**Commits:** `ffba7bd` Task 1.1: core skeleton, event log, dockerized services with readiness healthchecks.
 
 ### [Day 0] — Project scoped — PRD, Build Guide, and this log created
 **Did:**
