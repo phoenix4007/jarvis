@@ -121,7 +121,7 @@ That last step is non-negotiable — it's how you never lose your place.
 > "[What you observed] happened instead of [what you expected]. Diagnose the root cause, fix it, re-run the test, and explain what was wrong in one paragraph."
 
 **Adding a skill (the autonomy loop):**
-> "Write a skill that [does X]. Test it. On passing, auto-commit and push, and index it in ChromaDB for discovery. Confirm it's registered."
+> "Write a skill that [does X]. Test it. On passing, auto-commit and push, and index it for discovery (pgvector). Confirm it's registered."
 
 **End-of-session logging:**
 > "Append today's PROGRESS_LOG.md entry using the template: date, what we did, decisions made, current state, blockers, next task. Commit it."
@@ -135,12 +135,12 @@ Each task lists the **instruction intent** and the **acceptance check**. Hand th
 ### Week 1 — Foundation
 | # | Task (tell Claude Code to…) | Done when |
 |---|---|---|
-| 1.1 | Scaffold the repo per **PRD §3 Code Organization** (`core/`, `features/` with `base.py` Feature contract, `skills/`, `interfaces/`); `docker-compose` (core, web, postgres, chromadb, redis); `.env`; Postgres **event-log schema first**; LLM router skeleton; Git remote + auto-commit helper | `docker compose up` runs; the Feature contract exists and the router discovers a stub feature; a test skill auto-commits and pushes |
+| 1.1 | Scaffold the repo per **PRD §3 Code Organization** (`core/`, `features/` with `base.py` Feature contract, `skills/`, `interfaces/`); `docker-compose` (core, web, postgres+pgvector, redis) with **real healthchecks** (`pg_isready`, `redis-cli ping`, web `/health`+`/ready`, core readiness); `.env`; Postgres **event-log schema first** (with `vector` extension enabled); LLM router skeleton; Git remote + auto-commit helper | `docker compose ps` shows all services **healthy** (not merely running); the Feature contract exists and the router discovers a stub feature; a test skill auto-commits and pushes |
 | 1.2 | Build the `voice` container (audio passthrough: `/dev/snd` + Pulse/PipeWire socket): Piper TTS speaking a test phrase | JARVIS says a sentence aloud from the container |
 | 1.3 | Add Whisper STT to the voice bridge | your speech is transcribed accurately |
 | 1.4 | Add Porcupine wake word → record → transcribe | "Hey JARVIS" produces a transcript |
 | 1.5 | Wire voice bridge ↔ core ↔ LLM router (Codex bulk path) ↔ Piper | full spoken conversation loop works |
-| 1.6 | Build memory: event log + structured state + ChromaDB; end-of-session fact extraction | "my name is Fahad" → restart containers → JARVIS recalls it |
+| 1.6 | Build memory: event log + structured state + semantic vectors (pgvector), retrieval, end-of-session fact extraction | "my name is Fahad" → restart containers → JARVIS recalls it |
 | 1.7 | Load personality + memory at startup | JARVIS boots with character and knows you |
 
 **Week 1 exit:** voice reliable 3 days, memory survives 5 restarts, zero crashes.
@@ -187,7 +187,7 @@ Never accept "it's done" from an agent without checking yourself. For each task:
 - **Run the thing.** Does it do what the acceptance check says?
 - **Check the event log.** Is the action recorded?
 - **Check Git.** Did it commit?
-- **Check the container.** `docker compose ps` — is it healthy, not crash-looping?
+- **Check the container.** `docker compose ps` — does it report **`healthy`** (real healthcheck passing), not just `running`? A "running" container that can't serve is not done.
 
 If you can't verify it, it's not done — regardless of what the agent says.
 

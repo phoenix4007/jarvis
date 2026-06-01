@@ -79,6 +79,9 @@
 - Locked preference: extract only useful code, never vendor whole repos, keep repo clean
 - Orchestration: Codex = primary builder + planner (abundant budget); Claude Code = specialist for critical/hard modules (scarce Pro budget, ~10–45 prompts/5h shared with chat+Cowork); handoff via ACTIVE HANDOFF block + `wip/` branches when limits hit
 - AGENTS.md is a symlink to CLAUDE.md (one contract, no drift)
+- Memory store: Postgres + pgvector (single store for events + structured + embeddings) — ChromaDB dropped; atomic fact+embedding writes, one backup
+- Health checks: production standard (real readiness probes, depends_on service_healthy, acceptance = healthy not merely running)
+- Locked Decisions recorded in CLAUDE.md: uv packaging, lean-immutable event log, pgvector memory, gated auto-commit, health-check standard
 - Produced: CLAUDE.md, docs/JARVIS_PRD_MVP.md, docs/JARVIS_BUILD_GUIDE.md, PROGRESS_LOG.md
 
 **Decisions:**

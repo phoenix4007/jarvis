@@ -47,7 +47,7 @@ A personal AI companion that:
                                        │      (shell + Claude
                                        │       Code delegation)
                           ┌────────────┴─────────────┐
-                          │   Memory (ChromaDB+SQLite)│
+                          │   Memory (Postgres+pgvector)│
                           │   Risk Governor (no LLM)  │
                           └───────────────────────────┘
 ```
@@ -65,7 +65,7 @@ Provider-abstracted: `llm.complete(task_type, prompt)` → router dispatches. Re
 JARVIS operates the laptop through a tool interface:
 - **Direct shell** for simple ops (file create/read/edit/move, run scripts, check processes). Destructive commands (`rm`, etc.) require confirmation.
 - **Claude Code delegation** for complex agentic work: `code_agent("set up a FastAPI project for X")`, `code_agent("find and fix the bug in trading/executor.py")`, `code_agent("write a tool that does X and register it as a skill")`. JARVIS shells out to the `claude` CLI, monitors, reports back by voice.
-- **Skill learning = delegation + autonomous Git commit.** "Learn to do X" → JARVIS has Claude Code write+test the tool → on passing verification, auto-commits and pushes to GitHub (versioned forever in history) → indexed in ChromaDB for discovery → available forever after. No from-scratch forge, no asking to save.
+- **Skill learning = delegation + autonomous Git commit.** "Learn to do X" → JARVIS has Claude Code write+test the tool → on passing verification, auto-commits and pushes to GitHub (versioned forever in history) → indexed for discovery (pgvector) → available forever after. No from-scratch forge, no asking to save.
 
 All actions logged. Borrow OpenClaw's OAuth + Telegram adapter from GitHub; everything else custom.
 
@@ -73,12 +73,19 @@ All actions logged. Borrow OpenClaw's OAuth + Telegram adapter from GitHub; ever
 Docker runs natively on Ubuntu (engine + compose, no Desktop VM). Everything containerizes:
 - `jarvis-core` (orchestrator + heartbeat loop)
 - `jarvis-web` (FastAPI UI)
-- `postgres` (event log + structured memory)
-- `chromadb` (semantic memory)
-- `redis` (inter-container messaging / task queue)
+- `jarvis-postgres` (event log + structured memory **+ semantic vectors via pgvector** — one store, see Memory below). Uses the `pgvector/pgvector` image.
+- `jarvis-redis` (inter-container messaging / task queue)
 - `playwright` (browser + scraping)
 - `mt5` (MetaTrader5 under Wine + VNC, e.g. `gmag11/MetaTrader5-Docker`; auto-updates like native). `jarvis-core` connects via the `mt5linux` RPyC bridge over host/port.
 - `voice` (Porcupine + Whisper + Piper) — containerized with **audio passthrough**: pass `/dev/snd` + the PulseAudio/PipeWire socket. This passthrough is the one finicky bit; if it fights you, run `voice` on the host temporarily and containerize once stable.
+
+**Health checks — production standard, not "not crash-looping."** Every service defines a real Docker `healthcheck` (with `interval`, `timeout`, `retries`, `start_period`) that proves *readiness to serve*, not just that the process is alive:
+- `jarvis-postgres`: `pg_isready`, plus the `vector` extension confirmed present on init.
+- `jarvis-redis`: `redis-cli ping` returns `PONG`.
+- `jarvis-web`: HTTP `/health` (liveness) **and** `/ready` (readiness — confirms it can reach Postgres).
+- `jarvis-core`: readiness check confirming Postgres + Redis reachable and an event can be appended.
+
+Dependent services use `depends_on: { condition: service_healthy }` so startup order is real, not hopeful. Long-running services set `restart: unless-stopped`. Liveness = restart if dead; readiness = don't serve/route until dependencies are reachable (standard Kubernetes-style distinction). **Acceptance is `healthy`, never merely `running`.**
 
 **Claude Code delegation from a container:** `jarvis-core` invokes the `claude` CLI for Computer Control. Handle by mounting the CLI binary + credentials into the container, or running a thin host-side agent the container calls over a socket. Not a blocker, just wire it deliberately.
 
@@ -89,14 +96,14 @@ Containers persist data to named volumes; volumes are in the daily backup. On th
 
 1. **Event log (canonical, immutable).** Every decision, action, fact, and skill-learned is an append-only event — never updated, never deleted. Outcomes linked as new events. This is ground truth; all other memory rebuilds from it.
 2. **Structured state (queryable).** Postgres tables (profile, prefs, goals, skills) derived from the event log for fast lookup. Rebuildable from the log if corrupted.
-3. **Semantic memory (ChromaDB).** Embeddings of conversations/decisions/facts, persisted to disk, for similarity retrieval.
+3. **Semantic memory (pgvector, inside Postgres).** Embeddings of conversations/decisions/facts stored as vector columns in the same Postgres, searched by similarity. Because the fact *and* its embedding commit in the **same transaction**, they can never drift out of sync — no two-store consistency bug. One store, one backup, atomic writes.
 4. **Consolidated memory (summaries).** Periodic roll-up of old memory clusters into durable summaries that stay in hot retrieval — so the *gist* survives even as raw volume grows huge. This is the fix for retrieval-at-scale; storing everything is useless if the right memory can't be surfaced.
 
-**Skills + code live in Git, autonomously.** JARVIS's skills and codebase are a Git repo with a GitHub remote from Day 1. When JARVIS writes or improves a skill and it passes verification (tests run + actually works), it **autonomously commits and pushes — no asking**. Git history is the permanence guarantee: every version immutable, nothing lost, any version one revert away, plus diffs and off-machine backup for free. ChromaDB's role shrinks to *discovery* (semantic index pointing at the real code in Git); Git is source of truth. The verification gate before commit is what makes autonomous push safe, not reckless.
+**Skills + code live in Git, autonomously.** JARVIS's skills and codebase are a Git repo with a GitHub remote from Day 1. When JARVIS writes or improves a skill and it passes verification (tests run + actually works), it **autonomously commits and pushes — no asking**. Git history is the permanence guarantee: every version immutable, nothing lost, any version one revert away, plus diffs and off-machine backup for free. The semantic index (pgvector) shrinks to *discovery* (pointing at the real code in Git); Git is source of truth. The verification gate before commit is what makes autonomous push safe, not reckless.
 
 **Self-modification watchdog (P2 applied to code).** JARVIS always runs from a known-good commit. If it fails to boot after a self-update, a supervisor auto-reverts to the last cleanly-booting commit. Autonomy stays full; recovery is guaranteed.
 
-**Durability:** Postgres in its container with daily volume backup (DB + ChromaDB), startup integrity check, rebuild-from-log on corruption. Code/skill durability is handled by Git + GitHub remote.
+**Durability:** one `jarvis-postgres` (pgvector) volume holds events + structured state + embeddings, backed up daily as a single atomic snapshot; startup integrity check; rebuild-from-log on corruption. Code/skill durability is handled by Git + GitHub remote.
 
 **Retrieval before decisions:** hybrid recall (semantic + keyword FTS + structured) runs before any non-trivial decision, so JARVIS acts on what it already knows.
 
@@ -160,7 +167,7 @@ Trading lives entirely under `features/trading/`. Its risk governor is a pure su
 ### Week 1 — Foundation: "First Words"
 JARVIS hears you, responds with personality, remembers you.
 - **Voice:** Porcupine wake word → Whisper (local STT) → core → Piper TTS (local). Wake-to-speech <4s, CPU-only.
-- **Memory:** append-only event log (canonical) + SQLite structured state + ChromaDB semantic + WAL mode + daily backup. End-of-session fact extraction. Recalls prior sessions unprompted, never fabricates, never deletes.
+- **Memory:** append-only event log (canonical) + structured state + semantic vectors, all in one Postgres (pgvector); daily volume backup. End-of-session fact extraction. Recalls prior sessions unprompted, never fabricates, never deletes.
 - **Personality:** companion with character — direct, dry, loyal, adaptive, memory-aware. No "Certainly!/Great!". Consistent across long sessions.
 - **Exit:** voice reliable 3 days, memory survives 5 restarts, zero crashes.
 
@@ -218,7 +225,7 @@ None of this is started until the MVP runs stably for two weeks.
 
 | Day | Task | Done When |
 |---|---|---|
-| 1 | `docker-compose` scaffold (core, web, postgres, chromadb, redis), `.env`, Postgres schema (event log first), LLM router skeleton, **Git repo + GitHub remote + auto-commit helper** | `docker compose up` runs; router dispatches a stub call; a test skill auto-commits + pushes |
+| 1 | `docker-compose` scaffold (core, web, postgres+pgvector, redis) with **real healthchecks**, `.env`, Postgres schema (event log first), LLM router skeleton, **Git repo + GitHub remote + auto-commit helper** | `docker compose ps` shows all services **healthy**; router dispatches a stub call; a test skill auto-commits + pushes |
 | 2 | Piper TTS + voice model | JARVIS speaks a test phrase |
 | 3 | Whisper STT + transcribe | your voice transcribed accurately |
 | 4 | Porcupine wake word → record → Whisper | "Hey JARVIS" → transcript |
