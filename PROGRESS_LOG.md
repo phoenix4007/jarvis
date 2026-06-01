@@ -75,7 +75,7 @@
 **State:** Task 1.1 remains complete and healthy; next implementation task is unchanged, but its owner is now Claude Code.
 **Blockers:** none
 **Next:** Task 1.2 — `voice` container + Piper TTS/audio passthrough, route to Claude Code.
-**Commits:** `d9b225f` Route task 1.2 to Claude Code
+**Commits:** `6da4422` Route task 1.2 to Claude Code
 
 ### [2026-06-01] — [Week 1, Day 1] — Task 1.1 done: skeleton + event log + dockerized services all healthy
 **Did:**
