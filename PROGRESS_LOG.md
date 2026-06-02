@@ -86,7 +86,7 @@
 - `docker compose ps`: all **5 services healthy**. Live `GET /ready` → `{status:ready, tts_model:true, stt_model:true, pulse:true, postgres:true, gpu:true, capture_source:"alsa_input…"}`. Live `POST /transcribe` → 200 + `voice.transcribed` row in the event log (no audio bytes). Tests: **47 voice + 22 core = 69 passed** in Docker.
 **Blockers:** none.
 **Next:** Task 1.4 — Porcupine wake word → record → transcribe.
-**Commits:** _(this entry)_ Task 1.3: faster-whisper STT (CUDA-first) — /transcribe, /listen, /ready gates, CLI.
+**Commits:** `a8233d7` Task 1.3: faster-whisper STT in jarvis-voice (CUDA-first on RTX 3060).
 
 ### [2026-06-02] — [Week 1, Day 2] — Task 1.2 hardening: /ready checks Postgres, .env.example tracked, positional voice CLI
 **Did:**
