@@ -22,15 +22,15 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.1 — core skeleton + event log + dockerized services (all healthy), committed + pushed (ffba7bd)
-- **Next task:** Week 1 task 1.2 — `voice` container, Piper TTS (route to Claude Code)
+- **Last completed:** Task 1.2 — `jarvis-voice` container, Piper TTS over the PulseAudio socket (all 5 services healthy), committed (2d66ca2)
+- **Next task:** Week 1 task 1.3 — Whisper STT into the voice bridge (route to Codex)
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. **Task 1.2** — build the `voice` container with audio passthrough (`/dev/snd` + Pulse/PipeWire socket); Piper TTS speaks a test phrase. Route to **Claude Code**.
+1. **Task 1.3** — add Whisper STT into the voice bridge (your speech transcribed accurately). Route to **Codex** (voice-pipeline wiring).
 2. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
-3. Then 1.3 (Whisper STT) → 1.4 (Porcupine wake word) → 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
+3. Then 1.4 (Porcupine wake word) → 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
 
 ---
 
@@ -65,6 +65,23 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-02] — [Week 1, Day 2] — Task 1.2 done: jarvis-voice speaks via Piper over the PulseAudio socket
+**Did:**
+- Built `features/voice/` (capability self-contained, both sides): `config.py` (`VOICE_*` keys + `VOICE_SERVICE_URL`), `tts.py` (piper-tts 1.4.2 → WAV), `playback.py` (`paplay` through the Pulse socket + `pactl info` readiness), `service.py` (FastAPI `/health`, `/ready`, `POST /speak`), `feature.py` (core-side `VoiceFeature`, tool `voice.speak_text`), `cli.py` (`synthesize --no-play`, `speak`).
+- New `jarvis-voice` service + `Dockerfile.voice`: own image on the uv base, adds `pulseaudio-utils` + the `voice` dep group (piper-tts) + bakes the `en_US-lessac-medium` model. `feature.py` imports only httpx, and piper stays in the `voice` group, so `jarvis-core`/`jarvis-web` stay lean (no onnxruntime).
+- Audio passthrough verified empirically (the PRD's "finicky bit"): the real host route is the Pulse socket at `$XDG_RUNTIME_DIR/pulse/native` (uid 1000) **and** it needs the auth cookie `~/.config/pulse/cookie` — a container with the socket alone got `Access denied`. Compose mounts both; paths come from `VOICE_PULSE_SOCKET`/`VOICE_PULSE_COOKIE` (defaults verified, not a blind `/run/user/1000`).
+- `voice.spoken` / `voice.speech_failed` logged to Postgres with metadata (chars, model, sample_rate, duration / error).
+- `httpx` → main deps (core-side client); regenerated + committed `uv.lock` via a throwaway uv container. Shared `db_available` fixture moved to a root `conftest.py`.
+- Tests: 18 voice tests (feature contract + discovery, `/ready` model+pulse behavior, REAL `synthesize --no-play` WAV, `/speak` validation, event logging) — all green in the voice image against live Postgres. Task 1.1's 22 tests still green.
+**Decisions:**
+- Pulse socket is the sole playback route (required/primary). Did **not** mount `/dev/snd` — Pulse owns the hardware, so ALSA passthrough would be an unused escape hatch; matches "no host-only fallback" and keeps it clean.
+- Model baked into the image at build (reproducible, offline at runtime) over a runtime download/volume.
+- CLI is DB-free (diagnostic); the event-logged path is the service `/speak`.
+**State:** `docker compose ps` → all 5 services **healthy** (incl. `jarvis-voice`). `/ready` = `{model:true, pulse:true}`. Real speech confirmed: `POST /speak` (3.07s) and `cli speak` both played aloud through the host; `voice.spoken` rows present in the event log.
+**Blockers:** none. Note: `.env.example` is matched by the `.env.*` gitignore rule from task 1.1, so it isn't tracked — the voice config is documented inline in `docker-compose.yml` instead. Un-ignoring it is a task-1.1/Codex call.
+**Next:** Task 1.3 — Whisper STT into the voice bridge (route to Codex).
+**Commits:** `2d66ca2` Task 1.2: jarvis-voice — Piper TTS over the PulseAudio socket.
 
 ### [2026-06-01] — [Week 1, Day 1] — Routing correction: task 1.2 belongs to Claude Code
 **Did:**
