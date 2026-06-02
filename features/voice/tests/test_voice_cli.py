@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import wave
 
-from features.voice import cli, playback
+from features.voice import cli, playback, tts
+from features.voice.tts import SynthesisResult
 
 
 def test_synthesize_no_play_creates_real_wav(tmp_path, monkeypatch):
@@ -47,3 +48,44 @@ def test_speak_synthesizes_and_plays(monkeypatch):
 
     assert rc == 0
     assert len(played) == 1
+
+
+def test_speak_positional_text(monkeypatch):
+    """The natural form — `speak "..."` — works without --text."""
+    spoken: list = []
+    monkeypatch.setattr(
+        tts, "synthesize_to_wav",
+        lambda text, path: spoken.append(text) or SynthesisResult(path, 22050, 1000, 0.045),
+    )
+    monkeypatch.setattr(playback, "play_wav", lambda *a, **k: None)
+
+    rc = cli.main(["speak", "JARVIS voice container is online."])
+
+    assert rc == 0
+    assert spoken == ["JARVIS voice container is online."]
+
+
+def test_synthesize_positional_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(playback, "play_wav", lambda *a, **k: None)
+
+    out = tmp_path / "pos.wav"
+    rc = cli.main(["synthesize", "--no-play", "--out", str(out), "Positional works."])
+
+    assert rc == 0
+    with wave.open(str(out), "rb") as wav_file:
+        assert wav_file.getnframes() > 0
+
+
+def test_text_flag_overrides_positional(monkeypatch):
+    """Precedence is --text > positional, as documented."""
+    spoken: list = []
+    monkeypatch.setattr(
+        tts, "synthesize_to_wav",
+        lambda text, path: spoken.append(text) or SynthesisResult(path, 22050, 1000, 0.045),
+    )
+    monkeypatch.setattr(playback, "play_wav", lambda *a, **k: None)
+
+    rc = cli.main(["speak", "POSITIONAL", "--text", "FLAG"])
+
+    assert rc == 0
+    assert spoken == ["FLAG"]

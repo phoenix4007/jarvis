@@ -2,9 +2,11 @@
 
 Endpoints (production health-check standard):
 - ``GET /health`` — liveness: the process is up.
-- ``GET /ready``  — true voice readiness: the Piper model loads AND the Pulse
-  server is reachable. Returns 503 until both hold (the Docker healthcheck
-  targets ``/ready`` so "healthy" means "can actually speak").
+- ``GET /ready``  — true voice readiness: the Piper model loads, the Pulse
+  server is reachable, AND Postgres is reachable (``voice.spoken`` is an
+  event-log action, so a voice that can't log isn't ready). Returns 503 until
+  all three hold (the Docker healthcheck targets ``/ready`` so "healthy" means
+  "can actually speak and record it").
 - ``POST /speak`` — synthesize text and play it; logs ``voice.spoken`` on
   success and ``voice.speech_failed`` on failure to the Postgres event log.
 
@@ -20,6 +22,7 @@ from typing import Optional
 from fastapi import FastAPI, Response
 from pydantic import BaseModel, Field, field_validator
 
+from core import db
 from core.event_log import append_event
 from features.voice import playback, tts
 from features.voice.config import get_voice_settings
@@ -58,7 +61,8 @@ def ready(response: Response) -> dict:
         model_error = str(exc)
 
     pulse_ok = playback.pulse_ready()
-    is_ready = model_ok and pulse_ok
+    postgres_ok = db.ping()  # voice.spoken must be loggable for "ready" to hold
+    is_ready = model_ok and pulse_ok and postgres_ok
 
     if not is_ready:
         response.status_code = 503
@@ -66,6 +70,7 @@ def ready(response: Response) -> dict:
         "status": "ready" if is_ready else "not ready",
         "model": model_ok,
         "pulse": pulse_ok,
+        "postgres": postgres_ok,
     }
     if model_error:
         body["error"] = model_error

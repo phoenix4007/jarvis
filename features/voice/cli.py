@@ -1,15 +1,18 @@
 """Voice CLI — synthesize and speak from the command line.
 
 Commands:
-  synthesize --text T --out PATH [--no-play]   write a WAV; play unless --no-play
-  speak --text T                                synthesize and play
+  synthesize TEXT --out PATH [--no-play]   write a WAV; play unless --no-play
+  speak TEXT                                synthesize and play
+
+Text is given positionally, via ``--text``, or on stdin (precedence: --text >
+positional > stdin), so the natural form just works:
+
+  python -m features.voice.cli speak "JARVIS voice container is online."
+  python -m features.voice.cli synthesize --no-play --out /tmp/out.wav "Hi"
+  echo "Hi" | python -m features.voice.cli speak
 
 ``synthesize --no-play`` proves TTS headlessly (no audio device touched). Runs
-in the jarvis-voice container (needs piper + paplay). Text comes from --text or
-stdin.
-
-  python -m features.voice.cli synthesize --no-play --out /tmp/out.wav --text "Hi"
-  python -m features.voice.cli speak --text "JARVIS online."
+in the jarvis-voice container (needs piper + paplay).
 """
 
 from __future__ import annotations
@@ -23,7 +26,21 @@ from features.voice import playback, tts
 
 
 def _read_text(args: argparse.Namespace) -> str:
-    return args.text if args.text is not None else sys.stdin.read()
+    """Resolve the text: ``--text``, then the positional arg, then stdin."""
+    if args.text is not None:
+        return args.text
+    if args.text_pos is not None:
+        return args.text_pos
+    return sys.stdin.read()
+
+
+def _add_text_args(sub: argparse.ArgumentParser) -> None:
+    """Give a subcommand positional + ``--text`` input (stdin is the fallback)."""
+    sub.add_argument(
+        "text_pos", nargs="?", metavar="TEXT",
+        help="text to speak (positional); falls back to --text, then stdin",
+    )
+    sub.add_argument("--text", help="text to speak (overrides the positional TEXT)")
 
 
 def cmd_synthesize(args: argparse.Namespace) -> int:
@@ -55,13 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     syn = sub.add_parser("synthesize", help="synthesize text to a WAV file")
-    syn.add_argument("--text", help="text to synthesize (default: read stdin)")
+    _add_text_args(syn)
     syn.add_argument("--out", required=True, help="output WAV path")
     syn.add_argument("--no-play", action="store_true", help="do not play after synthesizing")
     syn.set_defaults(func=cmd_synthesize)
 
     spk = sub.add_parser("speak", help="synthesize and play text")
-    spk.add_argument("--text", help="text to speak (default: read stdin)")
+    _add_text_args(spk)
     spk.set_defaults(func=cmd_speak)
     return parser
 
