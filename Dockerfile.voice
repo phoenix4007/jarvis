@@ -1,30 +1,53 @@
-# jarvis-voice — Piper TTS spoken over the PulseAudio socket.
-# Separate image from jarvis-core: it adds pulseaudio-utils + piper-tts (+ a
-# baked voice model) that core/web must stay lean of.
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+# jarvis-voice — Piper TTS (CPU) + faster-whisper STT (CUDA-first) over the
+# host PulseAudio socket. Built on the CUDA + cuDNN runtime so ctranslate2 can
+# load the Whisper model on the RTX GPU; Piper stays CPU-side in the same image.
+FROM nvidia/cuda:12.8.0-cudnn-runtime-ubuntu24.04
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_PYTHON=3.12 \
+    UV_PYTHON_INSTALL_DIR=/opt/uv/python \
     PYTHONUNBUFFERED=1 \
+    DEBIAN_FRONTEND=noninteractive \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
-# paplay + pactl (PulseAudio client tools): the playback route + readiness probe.
+# PulseAudio client tools: paplay (play), parec (capture), pactl (probe) +
+# CA certs for the build-time model downloads.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pulseaudio-utils ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Dependencies from the committed lockfile; the `voice` group adds piper-tts.
+# uv in-container — copy the binary from the official uv image (no host uv, no
+# curl install); pinned to the same uv the rest of the project builds with.
+COPY --from=ghcr.io/astral-sh/uv:python3.12-bookworm-slim /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
+
+# Provide a managed CPython 3.12 (reproducible regardless of the base distro).
+RUN uv python install 3.12
+
+# Dependencies from the committed lockfile; the `voice` group adds piper-tts +
+# faster-whisper (+ python-multipart). Kept out of jarvis-core/web.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --group voice
 
-# Bake the Piper voice model into the image — reproducible, offline at runtime.
+# Bake the Piper TTS voice model into the image (offline at runtime).
 ARG VOICE_MODEL=en_US-lessac-medium
 ENV VOICE_MODEL=${VOICE_MODEL} \
     VOICE_MODEL_DIR=/models
 RUN mkdir -p "${VOICE_MODEL_DIR}" \
     && python -m piper.download_voices "${VOICE_MODEL}" --download-dir "${VOICE_MODEL_DIR}"
+
+# Bake the faster-whisper STT model into the image at the local load path.
+# Network is used HERE (build) only; runtime loads this directory locally.
+ARG VOICE_STT_MODEL=base.en
+ENV VOICE_STT_MODEL=${VOICE_STT_MODEL} \
+    VOICE_STT_MODEL_DIR=/models/faster-whisper
+RUN python -c "from faster_whisper import download_model; \
+download_model('${VOICE_STT_MODEL}', output_dir='${VOICE_STT_MODEL_DIR}/${VOICE_STT_MODEL}')"
+
+# From here the runtime is fully offline — no first-request Hugging Face fetch.
+ENV HF_HUB_OFFLINE=1
 
 # Application source.
 COPY . .

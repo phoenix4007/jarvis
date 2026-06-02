@@ -8,8 +8,20 @@ from __future__ import annotations
 
 import wave
 
-from features.voice import cli, playback, tts
+from features.voice import cli, playback, recording, stt, tts
 from features.voice.tts import SynthesisResult
+
+_FAKE_STT = {
+    "text": "voice system online",
+    "language": "en",
+    "language_probability": 0.99,
+    "duration_s": 1.2,
+    "latency_s": 0.1,
+    "model": "base.en",
+    "device": "cuda",
+    "compute_type": "float16",
+    "segments": [],
+}
 
 
 def test_synthesize_no_play_creates_real_wav(tmp_path, monkeypatch):
@@ -89,3 +101,35 @@ def test_text_flag_overrides_positional(monkeypatch):
 
     assert rc == 0
     assert spoken == ["FLAG"]
+
+
+def test_transcribe_command_prints_text(capsys, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        stt, "transcribe_file",
+        lambda path, language=None: seen.update(path=path, language=language) or dict(_FAKE_STT),
+    )
+
+    rc = cli.main(["transcribe", "/tmp/test.wav"])
+
+    assert rc == 0
+    assert seen["path"] == "/tmp/test.wav"
+    assert "voice system online" in capsys.readouterr().out
+
+
+def test_listen_command_records_then_transcribes(capsys, monkeypatch):
+    rec = recording.RecordingResult("p.wav", 16000, 80000, 5.0, source="mic.source")
+    recorded = {}
+    monkeypatch.setattr(
+        recording, "record_to_wav",
+        lambda seconds, path, **k: recorded.update(seconds=seconds) or rec,
+    )
+    monkeypatch.setattr(stt, "transcribe_file", lambda path, language=None: dict(_FAKE_STT))
+
+    rc = cli.main(["listen", "--seconds", "5"])
+
+    assert rc == 0
+    assert recorded["seconds"] == 5.0
+    out = capsys.readouterr().out
+    assert "mic.source" in out
+    assert "voice system online" in out

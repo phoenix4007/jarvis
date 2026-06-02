@@ -16,9 +16,11 @@ dev = [
     "pytest>=8.3",
 ]
 # Installed only in the jarvis-voice image (`uv sync --group voice`), so
-# jarvis-core/web stay lean of piper/onnxruntime.
+# jarvis-core/web stay lean of piper/onnxruntime/ctranslate2.
 voice = [
     "piper-tts==1.4.2",
+    "faster-whisper==1.2.1",   # CUDA-first STT (ctranslate2); CPU fallback by config
+    "python-multipart>=0.0.9", # multipart parsing for POST /transcribe uploads
 ]
 
 [tool.uv]

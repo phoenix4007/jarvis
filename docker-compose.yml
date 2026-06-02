@@ -94,8 +94,11 @@ services:
       start_period: 15s
 
   jarvis-voice:
-    # Piper TTS over the host PulseAudio/PipeWire-Pulse socket (the required,
-    # primary playback route — no host-only fallback). Own image: piper + paplay.
+    # Piper TTS (CPU) + faster-whisper STT (CUDA-first) over the host PulseAudio
+    # socket — playback (paplay) + capture (parec). Own image: piper + whisper.
+    # The ONLY service with a GPU: core/web/postgres/redis don't need one (Piper
+    # is CPU, the event log/HTTP/datastores are CPU). GPU is reserved via the
+    # official Compose device reservation below.
     build:
       context: .
       dockerfile: Dockerfile.voice
@@ -109,7 +112,23 @@ services:
       POSTGRES_HOST: jarvis-postgres
       VOICE_MODEL: ${VOICE_MODEL:-en_US-lessac-medium}
       VOICE_MODEL_DIR: /models
-      # paplay/pactl read these directly. Socket is mounted at /run/pulse/native.
+      # faster-whisper STT — default cuda+float16; CPU fallback is config-only.
+      VOICE_STT_MODEL: ${VOICE_STT_MODEL:-base.en}
+      VOICE_STT_MODEL_DIR: /models/faster-whisper
+      VOICE_STT_DEVICE: ${VOICE_STT_DEVICE:-cuda}
+      VOICE_STT_COMPUTE_TYPE: ${VOICE_STT_COMPUTE_TYPE:-float16}
+      VOICE_STT_CPU_THREADS: ${VOICE_STT_CPU_THREADS:-0}
+      VOICE_STT_LANGUAGE: ${VOICE_STT_LANGUAGE:-en}
+      VOICE_STT_VAD_ENABLED: ${VOICE_STT_VAD_ENABLED:-true}
+      VOICE_STT_VAD_MIN_SILENCE_MS: ${VOICE_STT_VAD_MIN_SILENCE_MS:-500}
+      VOICE_MAX_UPLOAD_MB: ${VOICE_MAX_UPLOAD_MB:-25}
+      VOICE_MAX_RECORD_SECONDS: ${VOICE_MAX_RECORD_SECONDS:-30}
+      # Local model load only — never reach Hugging Face at request time.
+      HF_HUB_OFFLINE: "1"
+      # NVIDIA runtime hand-off (the toolkit reads these).
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # paplay/parec/pactl read these directly. Socket mounted at /run/pulse/native.
       PULSE_SERVER: unix:/run/pulse/native
       PULSE_COOKIE: /root/.config/pulse/cookie
     volumes:
@@ -122,17 +141,27 @@ services:
     depends_on:
       jarvis-postgres:
         condition: service_healthy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            # Official Compose GPU reservation — honored by `compose up`/`run`.
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     healthcheck:
-      # Healthy = /ready: model loads AND Pulse reachable, never merely running.
+      # Healthy = /ready: TTS+STT models load (STT on CUDA, no fallback), Pulse
+      # AND Postgres reachable. First load inits CUDA + the model, so the gate
+      # gets a generous timeout/start_period — never merely "running".
       test:
         - "CMD"
         - "python"
         - "-c"
-        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8200/ready').status==200 else 1)"
-      interval: 10s
-      timeout: 10s
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8200/ready', timeout=55).status==200 else 1)"
+      interval: 15s
+      timeout: 60s
       retries: 5
-      start_period: 30s
+      start_period: 120s
 
 volumes:
   jarvis-postgres-data:

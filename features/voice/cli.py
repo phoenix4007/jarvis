@@ -1,18 +1,21 @@
-"""Voice CLI — synthesize and speak from the command line.
+"""Voice CLI — synthesize/speak (TTS) and transcribe/listen (STT).
 
 Commands:
   synthesize TEXT --out PATH [--no-play]   write a WAV; play unless --no-play
   speak TEXT                                synthesize and play
+  transcribe PATH [--language en]           transcribe an audio file, print text
+  listen [--seconds 5]                      record the mic, transcribe, print text
 
-Text is given positionally, via ``--text``, or on stdin (precedence: --text >
-positional > stdin), so the natural form just works:
+TTS text is given positionally, via ``--text``, or on stdin (precedence:
+--text > positional > stdin), so the natural form just works:
 
   python -m features.voice.cli speak "JARVIS voice container is online."
   python -m features.voice.cli synthesize --no-play --out /tmp/out.wav "Hi"
-  echo "Hi" | python -m features.voice.cli speak
+  python -m features.voice.cli transcribe /tmp/test.wav
+  python -m features.voice.cli listen --seconds 5
 
-``synthesize --no-play`` proves TTS headlessly (no audio device touched). Runs
-in the jarvis-voice container (needs piper + paplay).
+The CLI is DB-free (a diagnostic) — the event-logged paths are the service's
+/speak, /transcribe, /listen. Runs in the jarvis-voice container.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import os
 import sys
 import tempfile
 
-from features.voice import playback, tts
+from features.voice import playback, recording, stt, tts
 
 
 def _read_text(args: argparse.Namespace) -> str:
@@ -67,6 +70,37 @@ def cmd_speak(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_transcript(result: dict) -> None:
+    print(
+        f"[{result['language']} p={result['language_probability']}] "
+        f"audio={result['duration_s']}s stt={result['latency_s']}s "
+        f"device={result['device']} compute={result['compute_type']}"
+    )
+    print(result["text"])
+
+
+def cmd_transcribe(args: argparse.Namespace) -> int:
+    result = stt.transcribe_file(args.path, language=args.language)
+    _print_transcript(result)
+    return 0
+
+
+def cmd_listen(args: argparse.Namespace) -> int:
+    fd, path = tempfile.mkstemp(suffix=".wav", prefix="jarvis-listen-")
+    os.close(fd)
+    try:
+        rec = recording.record_to_wav(args.seconds, path)
+        print(f"recorded {rec.duration_s}s ({rec.num_frames} frames) from {rec.source}")
+        result = stt.transcribe_file(path, language=args.language)
+        _print_transcript(result)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="features.voice.cli", description="JARVIS voice CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -80,6 +114,16 @@ def build_parser() -> argparse.ArgumentParser:
     spk = sub.add_parser("speak", help="synthesize and play text")
     _add_text_args(spk)
     spk.set_defaults(func=cmd_speak)
+
+    tr = sub.add_parser("transcribe", help="transcribe an audio file")
+    tr.add_argument("path", help="path to the audio file")
+    tr.add_argument("--language", default=None, help="language code (default: VOICE_STT_LANGUAGE)")
+    tr.set_defaults(func=cmd_transcribe)
+
+    lis = sub.add_parser("listen", help="record from the mic and transcribe")
+    lis.add_argument("--seconds", type=float, default=5.0, help="seconds to record (default 5)")
+    lis.add_argument("--language", default=None, help="language code (default: VOICE_STT_LANGUAGE)")
+    lis.set_defaults(func=cmd_listen)
     return parser
 
 

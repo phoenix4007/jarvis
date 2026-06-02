@@ -22,15 +22,16 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.2 + hardening — `jarvis-voice` Piper TTS over the PulseAudio socket; `/ready` now also gates on Postgres, `.env.example` tracked, positional voice CLI (all 5 services healthy), committed (dbb8a5b)
-- **Next task:** Week 1 task 1.3 — Whisper STT into the voice bridge (route to Codex)
+- **Last completed:** Task 1.3 — faster-whisper STT in `jarvis-voice` (CUDA-first on the RTX 3060): `/transcribe` (upload) + `/listen` (mic via `parec`), extended `/ready` (TTS+STT+Pulse+Postgres, real CUDA load), CLI `transcribe`/`listen`. All 5 services healthy; 69 tests green (47 voice + 22 core).
+- **Next task:** Week 1 task 1.4 — Porcupine wake word → record → transcribe (route per Build Guide)
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. **Task 1.3** — add Whisper STT into the voice bridge (your speech transcribed accurately). Route to **Codex** (voice-pipeline wiring).
-2. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
-3. Then 1.4 (Porcupine wake word) → 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
+1. **Task 1.4** — Porcupine wake word → record → transcribe ("Hey JARVIS" produces a transcript). Recording + STT primitives already exist (`features/voice/recording.py`, `features/voice/stt.py`); 1.4 adds wake-word detection in front of them.
+2. **Manual acceptance for 1.3 (Fahad):** speak a phrase into the mic and run `docker compose exec jarvis-voice python -m features.voice.cli listen --seconds 5` (or `POST /listen`); confirm the transcript is correct. The capture→WAV→CUDA-STT path is verified working; only the spoken-phrase confirmation is outstanding.
+3. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
+4. Then 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
 
 ---
 
@@ -65,6 +66,27 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-03] — [Week 1, Day 3] — Task 1.3 done: faster-whisper STT in jarvis-voice, CUDA-first on the RTX 3060
+**Did:**
+- Added STT to the existing `jarvis-voice` service with **faster-whisper 1.2.1** (ctranslate2 4.7.2), CUDA-first. New `features/voice/stt.py` (cached `WhisperModel` loaded from the baked local path, configured device/compute_type/cpu_threads, `vad_filter` + configurable min-silence, `condition_on_previous_text=False`) and `features/voice/recording.py` (`parec` raw PCM @ 16 kHz/mono/s16le → exact `seconds·16000·2` bytes → `wave`-finalized WAV; source via `pactl get-default-source`; enforces `VOICE_MAX_RECORD_SECONDS`).
+- Extended `service.py`: `/ready` now hard-gates **TTS model + STT model + Pulse + Postgres**, does a **real CUDA load when `VOICE_STT_DEVICE=cuda`** (no silent fallback — cuda failure ⇒ 503), and reports `tts_model`/`stt_model`/`pulse`/`postgres`/`gpu`(when cuda)/`capture_source` (a missing mic does **not** fail readiness). Added `POST /transcribe` (multipart; rejects missing/non-audio/empty/oversized) and `POST /listen` (records N s, transcribes; fails cleanly with 503 when no capture source). Events `voice.transcribed`/`voice.transcription_failed` carry source/text/lang/probability/duration/model/device/compute_type/segments — **never raw audio bytes**.
+- CLI gained `transcribe PATH` and `listen --seconds N` (speak/synthesize unchanged).
+- `Dockerfile.voice` rebuilt on `nvidia/cuda:12.8.0-cudnn-runtime-ubuntu24.04` (Python 3.12, uv copied in-container, `uv sync --frozen --group voice`). Both models baked (`base.en` → `/models/faster-whisper/base.en`); `HF_HUB_OFFLINE=1` set **after** the build-time download so runtime loads locally with no HF fetch. `docker-compose.yml`: GPU device reservation (`driver: nvidia, count: all, capabilities: [gpu]`) + `NVIDIA_VISIBLE_DEVICES=all` / `NVIDIA_DRIVER_CAPABILITIES=compute,utility` + all `VOICE_STT_*` env — on **`jarvis-voice` only** (verified via `docker compose config`; core/web/postgres/redis have no GPU, Piper stays CPU). `uv.lock`, `.env`, `.env.example` updated.
+**Decisions:**
+- pytest stays deterministic/hardware-independent: real-transcription tests load `base.en` on **CPU int8**; the CUDA path is proven by `/ready` + the explicit verification command, not pytest (so the suite is green even on a CPU-only host). `VoiceSettings` switched to `default_factory` so config re-reads env per call.
+- `parec` (raw PCM we finalize ourselves) over `parecord` (header only finalized on clean SIGINT — a killed parecord can yield a truncated WAV). A watchdog kills `parec` past the deadline so a dead mic can't hang the request.
+- No fabricated confidence — only the model's real `language_probability` and per-segment `avg_logprob`/`no_speech_prob`/`compression_ratio`.
+**State (verification, all green):**
+- **CUDA status:** working. **GPU:** NVIDIA GeForce RTX 3060 (Laptop, 6 GB), driver 570.211.01, CUDA 12.8; `nvidia-smi` confirmed inside the container.
+- **CUDA model-load:** `WhisperModel('/models/faster-whisper/base.en', device='cuda', compute_type='float16')` loads in **~0.45 s** (offline, `HF_HUB_OFFLINE=1`).
+- **Latency (Piper short WAV):** 2.45 s audio → STT **0.44 s** on first warm call (~0.30 s for a 2.3 s WAV via CLI), transcript exact: `"The voice system is now online and ready."`.
+- **Manual 5 s listen:** capture path verified — `cli listen --seconds 3` recorded 48000 frames (= 3·16000, exact) from the real input and transcribed on CUDA in ~0.02 s (empty text on ambient silence = correct "fail to nothing"). Spoken-phrase confirmation is Fahad's manual acceptance (NEXT UP #2).
+- **No CPU fallback was used** — the cuda path worked throughout.
+- `docker compose ps`: all **5 services healthy**. Live `GET /ready` → `{status:ready, tts_model:true, stt_model:true, pulse:true, postgres:true, gpu:true, capture_source:"alsa_input…"}`. Live `POST /transcribe` → 200 + `voice.transcribed` row in the event log (no audio bytes). Tests: **47 voice + 22 core = 69 passed** in Docker.
+**Blockers:** none.
+**Next:** Task 1.4 — Porcupine wake word → record → transcribe.
+**Commits:** _(this entry)_ Task 1.3: faster-whisper STT (CUDA-first) — /transcribe, /listen, /ready gates, CLI.
 
 ### [2026-06-02] — [Week 1, Day 2] — Task 1.2 hardening: /ready checks Postgres, .env.example tracked, positional voice CLI
 **Did:**
