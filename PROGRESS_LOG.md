@@ -22,7 +22,7 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.2 — `jarvis-voice` container, Piper TTS over the PulseAudio socket (all 5 services healthy), committed (2d66ca2)
+- **Last completed:** Task 1.2 + hardening — `jarvis-voice` Piper TTS over the PulseAudio socket; `/ready` now also gates on Postgres, `.env.example` tracked, positional voice CLI (all 5 services healthy), committed (dbb8a5b)
 - **Next task:** Week 1 task 1.3 — Whisper STT into the voice bridge (route to Codex)
 
 ---
@@ -65,6 +65,19 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-02] — [Week 1, Day 2] — Task 1.2 hardening: /ready checks Postgres, .env.example tracked, positional voice CLI
+**Did:**
+- `/ready` (voice) now also probes Postgres via a new `core.db.ping()` (cheap `SELECT 1`, never raises) and returns `postgres: true/false`. `voice.spoken` is an event-log action, so a voice that can't reach the log is **not** "ready" — the Docker healthcheck (→ `/ready`) now gates on model **+** pulse **+** postgres, not just model+pulse.
+- `.env.example` is tracked again: added `!.env.example` to `.gitignore` (the `.env.*` rule was shadowing it) and committed it with `VOICE_SERVICE_URL` added. Host-sensitive voice config (Pulse socket/cookie, model, service URL) is now documented in-repo — resolves the caveat noted in the 1.2 entry below.
+- Voice CLI takes positional text on `speak`/`synthesize` (`speak "..."`, the form the PRD shows), keeping `--text` and stdin; precedence `--text` > positional > stdin.
+**Decisions:**
+- Postgres counts toward voice readiness because logging the spoken event is part of the action, not a side concern (P6 — everything logged). One reusable `db.ping()` helper rather than inlining a connect in the service.
+- CLI precedence: explicit `--text` overrides the positional arg; documented and tested.
+**State:** 44 tests green in Docker (22 voice + 22 core). Rebuilt `jarvis-voice` + `jarvis-core`; all 5 services **healthy**. Live `GET /ready` → `{status:ready, model:true, pulse:true, postgres:true}`.
+**Blockers:** none.
+**Next:** Task 1.3 — Whisper STT into the voice bridge (route to Codex). Unchanged.
+**Commits:** `dbb8a5b` Task 1.2 hardening: /ready probes Postgres, track .env.example, positional voice CLI.
 
 ### [2026-06-02] — [Week 1, Day 2] — Task 1.2 done: jarvis-voice speaks via Piper over the PulseAudio socket
 **Did:**
