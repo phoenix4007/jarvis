@@ -93,5 +93,46 @@ services:
       retries: 5
       start_period: 15s
 
+  jarvis-voice:
+    # Piper TTS over the host PulseAudio/PipeWire-Pulse socket (the required,
+    # primary playback route — no host-only fallback). Own image: piper + paplay.
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    image: jarvis-voice:latest
+    container_name: jarvis-voice
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jarvis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
+      POSTGRES_DB: ${POSTGRES_DB:-jarvis}
+      POSTGRES_HOST: jarvis-postgres
+      VOICE_MODEL: ${VOICE_MODEL:-en_US-lessac-medium}
+      VOICE_MODEL_DIR: /models
+      # paplay/pactl read these directly. Socket is mounted at /run/pulse/native.
+      PULSE_SERVER: unix:/run/pulse/native
+      PULSE_COOKIE: /root/.config/pulse/cookie
+    volumes:
+      # Verified host paths (override per host in .env) — NOT a blind /run/user/1000.
+      # PulseAudio requires the auth cookie in addition to the socket.
+      - ${VOICE_PULSE_SOCKET:-/run/user/1000/pulse/native}:/run/pulse/native
+      - ${VOICE_PULSE_COOKIE:-/home/ahad/.config/pulse/cookie}:/root/.config/pulse/cookie:ro
+    ports:
+      - "8200:8200"
+    depends_on:
+      jarvis-postgres:
+        condition: service_healthy
+    healthcheck:
+      # Healthy = /ready: model loads AND Pulse reachable, never merely running.
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8200/ready').status==200 else 1)"
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
 volumes:
   jarvis-postgres-data:

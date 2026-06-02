@@ -1,0 +1,32 @@
+# jarvis-voice — Piper TTS spoken over the PulseAudio socket.
+# Separate image from jarvis-core: it adds pulseaudio-utils + piper-tts (+ a
+# baked voice model) that core/web must stay lean of.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# paplay + pactl (PulseAudio client tools): the playback route + readiness probe.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pulseaudio-utils ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Dependencies from the committed lockfile; the `voice` group adds piper-tts.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project --group voice
+
+# Bake the Piper voice model into the image — reproducible, offline at runtime.
+ARG VOICE_MODEL=en_US-lessac-medium
+ENV VOICE_MODEL=${VOICE_MODEL} \
+    VOICE_MODEL_DIR=/models
+RUN mkdir -p "${VOICE_MODEL_DIR}" \
+    && python -m piper.download_voices "${VOICE_MODEL}" --download-dir "${VOICE_MODEL_DIR}"
+
+# Application source.
+COPY . .
+
+CMD ["uvicorn", "features.voice.service:app", "--host", "0.0.0.0", "--port", "8200"]

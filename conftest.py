@@ -1,8 +1,8 @@
-"""Shared test fixtures.
+"""Project-wide pytest fixtures (root conftest, applies to all test dirs).
 
-DB-backed tests need a reachable Postgres (provided by the jarvis-postgres
-service when run via ``docker compose run``). If Postgres is unreachable they
-skip rather than error, so the pure-Python tests still run anywhere.
+DB-backed tests need a reachable Postgres (provided by jarvis-postgres when run
+via ``docker compose run``). If Postgres is unreachable they skip rather than
+error, so the pure-Python tests still run anywhere.
 """
 
 from __future__ import annotations

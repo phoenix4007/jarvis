@@ -8,12 +8,17 @@ dependencies = [
     "uvicorn[standard]>=0.34",
     "psycopg[binary]>=3.2",
     "redis>=5.2",
+    "httpx>=0.28",          # core-side VoiceFeature HTTP client (+ FastAPI TestClient)
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
-    "httpx>=0.28",
+]
+# Installed only in the jarvis-voice image (`uv sync --group voice`), so
+# jarvis-core/web stay lean of piper/onnxruntime.
+voice = [
+    "piper-tts==1.4.2",
 ]
 
 [tool.uv]
