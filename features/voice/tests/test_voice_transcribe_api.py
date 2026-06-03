@@ -112,6 +112,32 @@ def test_transcribe_failure_logs_voice_transcription_failed(db_available, monkey
     assert payload["device"] == "cuda"
 
 
+def test_transcribe_invalid_audio_returns_400_and_logs(db_available):
+    """audio/* content type but undecodable bytes → 400 (not 500), still audited.
+
+    No STT mock: the real decode path runs and raises AudioDecodeError, which
+    the endpoint maps to 400 while logging voice.transcription_failed. Decoding
+    happens before the model loads, so this needs no GPU/model.
+    """
+    cid = str(uuid.uuid4())
+
+    resp = client.post(
+        "/transcribe",
+        files={"file": ("a.wav", b"RIFFfake-wav-bytes-not-real-audio", "audio/wav")},
+        params={"correlation_id": cid},
+    )
+    assert resp.status_code == 400  # rejected, not a 500
+    body = resp.json()
+    assert body["status"] == "rejected"
+    assert "invalid audio" in body["error"]
+
+    rows = query_events(event_type="voice.transcription_failed", correlation_id=cid)
+    assert len(rows) == 1
+    payload = rows[0]["payload"]
+    assert payload["source"] == "upload"
+    assert "decode" in payload["error"].lower()
+
+
 def test_listen_success_logs_voice_transcribed(db_available, monkeypatch):
     cid = str(uuid.uuid4())
     rec = recording.RecordingResult("p.wav", 16000, 80000, 5.0, source="mic.source")

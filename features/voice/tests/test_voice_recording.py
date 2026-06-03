@@ -102,3 +102,72 @@ def test_default_source_none_on_failure(monkeypatch):
 
     monkeypatch.setattr(recording.subprocess, "run", boom)
     assert recording.default_source() is None
+
+
+# --- _capture_pcm exact-byte contract (parec subprocess mocked) -------------
+
+class _FakeStream:
+    """One blob of bytes on the first read, then EOF — mimics a closed pipe."""
+
+    def __init__(self, data=b""):
+        self._data = data
+        self._sent = False
+
+    def read(self, n=-1):
+        if self._sent:
+            return b""
+        self._sent = True
+        return self._data if n < 0 else self._data[:n]
+
+    def close(self):
+        pass
+
+
+class _FakeProc:
+    def __init__(self, stdout_data=b"", stderr_data=b""):
+        self.stdout = _FakeStream(stdout_data)
+        self.stderr = _FakeStream(stderr_data)
+
+    def poll(self):
+        return 0  # already exited → finally block skips terminate/kill
+
+    def kill(self):
+        pass
+
+    def terminate(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_capture_pcm_returns_exact_bytes_on_full_capture(monkeypatch):
+    total = int(0.1 * SAMPLE_RATE * SAMPLE_WIDTH)  # 3200 bytes for 0.1 s
+    monkeypatch.setattr(
+        recording.subprocess, "Popen", lambda *a, **k: _FakeProc(stdout_data=b"\x00\x01" * (total // 2))
+    )
+    pcm = recording._capture_pcm(0.1, "mic.source")
+    assert len(pcm) == total
+
+
+def test_capture_pcm_rejects_short_nonempty_capture(monkeypatch):
+    # 1 s @ 16 kHz s16le = 32000 bytes expected; deliver far fewer (a stalled
+    # mic the watchdog killed mid-capture).
+    short = b"\x01\x02" * 1000  # 2000 bytes
+    monkeypatch.setattr(
+        recording.subprocess, "Popen", lambda *a, **k: _FakeProc(stdout_data=short)
+    )
+    with pytest.raises(RecordingError) as excinfo:
+        recording._capture_pcm(1.0, "mic.source")
+    msg = str(excinfo.value)
+    assert "2000" in msg and "32000" in msg  # actual + expected byte counts
+
+
+def test_capture_pcm_rejects_empty_capture_with_stderr(monkeypatch):
+    monkeypatch.setattr(
+        recording.subprocess,
+        "Popen",
+        lambda *a, **k: _FakeProc(stdout_data=b"", stderr_data=b"connection refused"),
+    )
+    with pytest.raises(RecordingError, match="no audio"):
+        recording._capture_pcm(1.0, "mic.source")

@@ -21,8 +21,21 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from faster_whisper import WhisperModel
+from faster_whisper.audio import decode_audio
 
 from features.voice.config import get_voice_settings
+
+# Whisper consumes 16 kHz mono audio; decode_audio resamples to this rate — the
+# same rate faster-whisper would use internally when handed a path.
+SAMPLE_RATE = 16000
+
+
+class AudioDecodeError(ValueError):
+    """The input bytes are not decodable audio (the caller's fault → HTTP 400).
+
+    Kept distinct from model/runtime failures so the API can reject malformed
+    uploads with 400 instead of masking them as a 500.
+    """
 
 
 def build_model(
@@ -63,8 +76,18 @@ def transcribe_file(path: str, language: Optional[str] = None) -> dict[str, Any]
     can't carry a hallucinated prior context forward across segments.
     """
     s = get_voice_settings()
-    model = get_model()
     lang = language or s.stt_language or None
+
+    # Decode up front: undecodable bytes (a fake/corrupt upload) surface here as
+    # a clean AudioDecodeError (→ 400) rather than an opaque model failure
+    # (→ 500). Passing the decoded samples to transcribe() also avoids decoding
+    # twice — this is the same decode_audio faster-whisper runs internally.
+    try:
+        audio = decode_audio(path, sampling_rate=SAMPLE_RATE)
+    except Exception as exc:  # PyAV InvalidDataError et al. on malformed input
+        raise AudioDecodeError(f"could not decode audio: {exc}") from exc
+
+    model = get_model()
 
     vad_parameters = (
         {"min_silence_duration_ms": s.stt_vad_min_silence_ms} if s.stt_vad_enabled else None
@@ -72,7 +95,7 @@ def transcribe_file(path: str, language: Optional[str] = None) -> dict[str, Any]
 
     started = time.monotonic()
     segments, info = model.transcribe(
-        path,
+        audio,
         language=lang,
         vad_filter=s.stt_vad_enabled,
         vad_parameters=vad_parameters,

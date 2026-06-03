@@ -25,6 +25,7 @@ import tempfile
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
 from core import db
@@ -221,7 +222,18 @@ async def transcribe(
     os.write(fd, data)
     os.close(fd)
     try:
-        result = stt.transcribe_file(path)
+        # STT is blocking (ctranslate2/CUDA). The upload is already written, so
+        # hand the file to the threadpool and keep the event loop free for other
+        # requests instead of stalling it for the whole transcription.
+        result = await run_in_threadpool(stt.transcribe_file, path)
+    except stt.AudioDecodeError as exc:
+        # Undecodable bytes are the caller's fault → 400 (still audit-logged),
+        # not a 500. Real STT/model/internal failures fall through to 500 below.
+        _log_transcription_failed(
+            "upload", str(exc), duration_s=None, correlation_id=correlation_id
+        )
+        response.status_code = 400
+        return {"status": "rejected", "error": f"invalid audio: {exc}"}
     except Exception as exc:
         _log_transcription_failed(
             "upload", str(exc), duration_s=None, correlation_id=correlation_id

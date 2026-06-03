@@ -13,6 +13,7 @@ import os
 import re
 import wave
 
+import numpy as np
 import pytest
 
 from features.voice import stt, tts
@@ -23,6 +24,10 @@ _MODEL_PRESENT = os.path.isdir(_MODEL_DIR)
 _needs_model = pytest.mark.skipif(
     not _MODEL_PRESENT, reason=f"baked STT model not present at {_MODEL_DIR}"
 )
+
+# Decoded samples stand-in for the wiring tests (the fake model ignores them);
+# real decoding is covered by the transcription + invalid-audio tests below.
+_FAKE_AUDIO = np.zeros(16000, dtype="float32")
 
 
 # --- VAD wiring (no real model) -------------------------------------------
@@ -54,6 +59,7 @@ class _FakeModel:
 def test_vad_enabled_is_passed_into_faster_whisper(monkeypatch):
     fake = _FakeModel()
     monkeypatch.setattr(stt, "get_model", lambda: fake)
+    monkeypatch.setattr(stt, "decode_audio", lambda *a, **k: _FAKE_AUDIO)
     monkeypatch.setattr(
         stt, "get_voice_settings",
         lambda: VoiceSettings(stt_vad_enabled=True, stt_vad_min_silence_ms=500),
@@ -74,12 +80,26 @@ def test_vad_enabled_is_passed_into_faster_whisper(monkeypatch):
 def test_vad_disabled_passes_no_filter(monkeypatch):
     fake = _FakeModel()
     monkeypatch.setattr(stt, "get_model", lambda: fake)
+    monkeypatch.setattr(stt, "decode_audio", lambda *a, **k: _FAKE_AUDIO)
     monkeypatch.setattr(stt, "get_voice_settings", lambda: VoiceSettings(stt_vad_enabled=False))
 
     stt.transcribe_file("/tmp/whatever.wav")
 
     assert fake.kwargs["vad_filter"] is False
     assert fake.kwargs["vad_parameters"] is None
+
+
+def test_transcribe_file_rejects_undecodable_audio(tmp_path):
+    """Fake/corrupt bytes raise AudioDecodeError (→ 400) before the model runs.
+
+    Decoding happens before ``get_model``, so this needs only PyAV — no model,
+    no CUDA, no DB — and never reaches transcription.
+    """
+    bad = tmp_path / "fake.wav"
+    bad.write_bytes(b"RIFFfake-wav-bytes-not-real-audio")
+
+    with pytest.raises(stt.AudioDecodeError):
+        stt.transcribe_file(str(bad))
 
 
 # --- REAL transcription on the baked model (CPU int8) ----------------------

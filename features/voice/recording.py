@@ -71,9 +71,12 @@ def default_source(timeout: float = 5.0) -> Optional[str]:
 def _capture_pcm(seconds: float, source: str, *, timeout_pad: float = 5.0) -> bytes:
     """Capture exactly ``seconds`` of 16 kHz mono s16le PCM from ``source``.
 
-    A watchdog kills parec at ``seconds + timeout_pad`` so a stalled/no-data
-    device can't block forever — the closed pipe then yields EOF and a short
-    read, which the caller validates as "no frames".
+    Returns exactly ``seconds * 16000 * 2`` bytes. A watchdog kills parec at
+    ``seconds + timeout_pad`` so a stalled/no-data device can't block forever —
+    the closed pipe then yields EOF and a short read. A short (truncated) or
+    empty capture is rejected with ``RecordingError`` rather than silently
+    accepted, so ``/listen`` fails cleanly instead of transcribing a clip
+    shorter than was asked for.
     """
     total_bytes = int(seconds * SAMPLE_RATE * SAMPLE_WIDTH)
     cmd = [
@@ -109,12 +112,15 @@ def _capture_pcm(seconds: float, source: str, *, timeout_pad: float = 5.0) -> by
         stderr = proc.stderr.read().decode(errors="replace").strip()
         proc.stderr.close()
 
-    if len(pcm) < total_bytes and not pcm:
+    if len(pcm) < total_bytes:
+        detail = f": {stderr}" if stderr else ""
+        if not pcm:
+            raise RecordingError(f"parec captured no audio from '{source}'{detail}")
         raise RecordingError(
-            f"parec captured no audio from '{source}'"
-            + (f": {stderr}" if stderr else "")
+            f"parec captured a short clip from '{source}': got {len(pcm)} bytes, "
+            f"expected {total_bytes} ({seconds}s @ {SAMPLE_RATE} Hz){detail}"
         )
-    return bytes(pcm[:total_bytes])
+    return bytes(pcm)
 
 
 def pcm_to_wav(pcm: bytes, out_path: str) -> RecordingResult:

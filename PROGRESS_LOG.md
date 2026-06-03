@@ -22,7 +22,7 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.3 — faster-whisper STT in `jarvis-voice` (CUDA-first on the RTX 3060): `/transcribe` (upload) + `/listen` (mic via `parec`), extended `/ready` (TTS+STT+Pulse+Postgres, real CUDA load), CLI `transcribe`/`listen`. All 5 services healthy; 69 tests green (47 voice + 22 core).
+- **Last completed:** Task 1.3 **+ hardening** — faster-whisper STT in `jarvis-voice` (CUDA-first on the RTX 3060): `/transcribe` (upload) + `/listen` (mic via `parec`), extended `/ready`, CLI `transcribe`/`listen`. Hardening: `/transcribe` runs STT in a threadpool (no event-loop block), invalid audio → **400** (audited) while real failures stay 500, and mic capture returns exact-length PCM or fails cleanly. All 5 services healthy; **74 tests green (52 voice + 22 core)**.
 - **Next task:** Week 1 task 1.4 — Porcupine wake word → record → transcribe (route per Build Guide)
 
 ---
@@ -66,6 +66,22 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-03] — [Week 1, Day 3] — Task 1.3 hardening: non-blocking /transcribe, 400 on invalid audio, exact-length capture
+**Did:**
+- **`/transcribe` no longer blocks the event loop:** after the upload is read/written, blocking STT runs via `fastapi.concurrency.run_in_threadpool` (the idiomatic Starlette/AnyIO threadpool already in the dep set). `/speak` and `/listen` are sync `def` (FastAPI already threadpools them) — left unchanged.
+- **Invalid audio uploads now return 400, not 500:** `stt.transcribe_file` decodes up front with faster-whisper's own `decode_audio` (PyAV) and raises a new `stt.AudioDecodeError` on undecodable bytes; `/transcribe` maps it to **400 `{"status":"rejected"}`** and still logs `voice.transcription_failed` for audit. Real STT/model/internal failures still **500**. Missing=422, non-audio=415, empty=400, oversized=413 all preserved. (The decoded samples are passed straight to `transcribe()` — same decode faster-whisper runs internally, so no double work and the transcript is identical.)
+- **`recording._capture_pcm` enforces the exact byte count:** returns exactly `seconds·16000·2` bytes, or raises `RecordingError` with **actual vs expected** counts. A short (watchdog-killed) capture is now rejected so `/listen` fails cleanly instead of silently transcribing a truncated clip.
+**Decisions:**
+- Reused faster-whisper's bundled `decode_audio` as the validation gate rather than a hand-rolled probe — one decode, library-faithful output, malformed input ⇒ PyAV `InvalidDataError` ⇒ `AudioDecodeError` ⇒ 400.
+- Unchanged on purpose: CUDA-first / no silent fallback, the event payload contract (text + metadata only, **never raw audio bytes**), and `.env` ignore behavior.
+**State (all green, in Docker):**
+- Rebuilt `jarvis-voice` + `jarvis-core`; `docker compose ps` → **all 5 services healthy**. `nvidia-smi` → RTX 3060 (6 GB, driver 570.211.01, CUDA 12.8); `WhisperModel('base.en', device='cuda', compute_type='float16')` loads.
+- Tests: **52 voice + 22 core = 74 passed** (+5 vs 1.3: invalid-audio→400 API test, undecodable-audio unit test, and 3 capture-length tests — full/short/empty).
+- Live: invalid `audio/wav` (fake bytes) → **400 `rejected`** + `voice.transcription_failed` row (source `upload`, real decode error). Live Piper WAV through the hardened endpoint → **200, device=cuda**, transcript exact (`"The voice system is now online and ready."`, latency 0.46 s).
+**Blockers:** none.
+**Next:** Task 1.4 — Porcupine wake word → record → transcribe (NOT started).
+**Commits:** `Task 1.3 hardening: non-blocking /transcribe, 400 on invalid audio, exact-length capture`.
 
 ### [2026-06-03] — [Week 1, Day 3] — Task 1.3 done: faster-whisper STT in jarvis-voice, CUDA-first on the RTX 3060
 **Did:**
