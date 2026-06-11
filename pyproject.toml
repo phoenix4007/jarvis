@@ -21,6 +21,8 @@ voice = [
     "piper-tts==1.4.2",
     "faster-whisper==1.2.1",   # CUDA-first STT (ctranslate2); CPU fallback by config
     "python-multipart>=0.0.9", # multipart parsing for POST /transcribe uploads
+    "pvporcupine==4.0.2",      # Porcupine wake word engine
+    "webrtcvad-wheels==2.0.14",# streaming VAD endpointing (imports as webrtcvad)
 ]
 
 [tool.uv]

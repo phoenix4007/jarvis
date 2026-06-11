@@ -3,6 +3,8 @@
 !.env.example
 data/
 secrets/
+!secrets/
+!secrets/picovoice_access_key.placeholder
 .credentials/
 *.log
 __pycache__/

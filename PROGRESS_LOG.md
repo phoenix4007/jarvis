@@ -22,16 +22,16 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.3 **+ hardening** — faster-whisper STT in `jarvis-voice` (CUDA-first on the RTX 3060): `/transcribe` (upload) + `/listen` (mic via `parec`), extended `/ready`, CLI `transcribe`/`listen`. Hardening: `/transcribe` runs STT in a threadpool (no event-loop block), invalid audio → **400** (audited) while real failures stay 500, and mic capture returns exact-length PCM or fails cleanly. All 5 services healthy; **74 tests green (52 voice + 22 core)**.
-- **Next task:** Week 1 task 1.4 — Porcupine wake word → record → transcribe (route per Build Guide)
+- **Last completed:** Task 1.4 implementation/default verification — continuous wake-word architecture in `jarvis-voice`: `AudioCaptureManager` single mic owner, Porcupine/WebRTC VAD wake loop, activation chime, in-memory `/listen` + wake STT, `/wake/status|start|stop`, Docker secret + localhost-only voice port, private defaults (`VOICE_WAKE_ENABLED=false`, transcript storage off). All 5 services healthy in default-disabled mode; **97 tests green (75 voice + 22 core)**.
+- **Next task:** Manual Task 1.4 live acceptance with Fahad's real Picovoice AccessKey + custom Linux `Hey JARVIS` `.ppn` — 5 wake→chime→phrase cycles, silence recovery, stop/start audit. Do **not** start 1.5 until this passes.
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. **Task 1.4** — Porcupine wake word → record → transcribe ("Hey JARVIS" produces a transcript). Recording + STT primitives already exist (`features/voice/recording.py`, `features/voice/stt.py`); 1.4 adds wake-word detection in front of them.
-2. **Manual acceptance for 1.3 (Fahad):** speak a phrase into the mic and run `docker compose exec jarvis-voice python -m features.voice.cli listen --seconds 5` (or `POST /listen`); confirm the transcript is correct. The capture→WAV→CUDA-STT path is verified working; only the spoken-phrase confirmation is outstanding.
+1. **Manual Task 1.4 live acceptance (Fahad):** put real Picovoice key at `secrets/picovoice_access_key`, custom Porcupine 4.x Linux `.ppn` at `secrets/porcupine/hey_jarvis_linux.ppn`, opt in with `.env`, then verify 5 consecutive "Hey JARVIS" → chime → phrase cycles, silence recovery, and stop/start audit.
+2. **Manual acceptance for 1.3 (Fahad):** speak a phrase into the mic and run `docker compose exec jarvis-voice python -m features.voice.cli listen --seconds 5` (or `POST /listen`); confirm the transcript is correct. The capture→CUDA-STT path is verified working; only the spoken-phrase confirmation is outstanding.
 3. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
-4. Then 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
+4. After live wake acceptance passes: 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
 
 ---
 
@@ -66,6 +66,22 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-11] — [Week 1] — Task 1.4 implementation: continuous wake loop, chime, VAD endpointing, private defaults
+**Did:**
+- Added the task-1.4 plan of record in `docs/TASK_1.4_PLAN.md` and implemented the default-verifiable wake-word architecture in `jarvis-voice`: `AudioCaptureManager` as the single service mic owner, bounded subscriber queues + `FrameAssembler`, WebRTC VAD endpointing, Porcupine wake loop, activation chime via in-memory raw PCM to `paplay`, in-memory `stt.transcribe_pcm`, `/wake/status`, `/wake/start`, `/wake/stop`, and service `/listen` migrated off its own `parec`.
+- Added `pvporcupine==4.0.2` and `webrtcvad-wheels==2.0.14` to the voice dep group and regenerated `uv.lock` in the uv container. Added Docker secret wiring for `PICOVOICE_ACCESS_KEY`, tracked empty placeholder `secrets/picovoice_access_key.placeholder`, ignored real secrets/keyword files, mounted `secrets/porcupine` read-only, and bound `jarvis-voice` to `127.0.0.1:8200:8200`.
+- Privacy defaults are opt-in: `VOICE_WAKE_ENABLED=false`, `VOICE_WAKE_STORE_TRANSCRIPT=false`, `VOICE_WAKE_AUTOSTART=true`. With wake disabled, `/ready` reports `wake_word: "disabled"` and never loads Porcupine or needs a key. Wake-source transcripts are not persisted unless explicitly enabled.
+- Tried to route implementation to Claude Code exactly as requested: headless `claude --print --model fable --effort max --permission-mode auto`. Claude hit the session limit (`resets 1:10am Asia/Karachi`) after only a small config helper edit; Codex completed the implementation from that partial state so the repo was not left half-done.
+**Decisions:**
+- No 1.5 behavior was added. Wake ends at transcript/events; no core/router/LLM response loop.
+- Diagnostic CLI `listen` remains direct as planned; service `/listen` uses the shared manager. Wake status redacts the key and never includes transcript text.
+**State:**
+- Verification in Docker: `docker compose build jarvis-voice jarvis-core` passed; `docker compose run --rm jarvis-voice pytest features/voice/tests -q` → **75 passed**; `docker compose run --rm jarvis-core pytest -q` → **22 passed**.
+- Live default posture: all 5 services healthy; `/ready` → 200 with `wake_word: "disabled"` and `gpu: true`; `/wake/status` → stopped, `access_key: "missing"`, `engine_version: "4.0.2"`; `/wake/start` with defaults → 503 clear disabled error; `ss -tlnp` shows `127.0.0.1:8200`; live `/listen` still works and uses CUDA STT.
+**Blockers:** Live Porcupine acceptance is pending Fahad's real Picovoice AccessKey and custom Linux Porcupine 4.x `Hey JARVIS` `.ppn`.
+**Next:** Manual Task 1.4 live acceptance; do not start 1.5 until it passes.
+**Commits:** pending — `Task 1.4: continuous wake word loop with private defaults`.
 
 ### [2026-06-03] — [Week 1, Day 3] — Task 1.3 hardening: non-blocking /transcribe, 400 on invalid audio, exact-length capture
 **Did:**

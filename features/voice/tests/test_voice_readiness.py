@@ -47,6 +47,7 @@ def test_ready_when_all_gates_ok_reports_gpu_for_cuda(monkeypatch):
     assert body["postgres"] is True
     assert body["gpu"] is True  # GPU status present + true when cuda selected
     assert body["capture_source"] == "alsa_input.default"
+    assert body["wake_word"] == "disabled"
 
 
 def test_ready_omits_gpu_for_cpu(monkeypatch):
@@ -122,3 +123,31 @@ def test_missing_capture_source_does_not_fail_ready(monkeypatch):
     body = resp.json()
     assert body["status"] == "ready"
     assert body["capture_source"] is None
+
+
+def test_ready_gates_wake_when_enabled(monkeypatch):
+    _all_ok(monkeypatch)
+    monkeypatch.setattr(
+        service, "get_voice_settings", lambda: VoiceSettings(wake_enabled=True)
+    )
+    monkeypatch.setattr(service._wake_loop, "readiness", lambda: (False, "missing key"))
+
+    resp = client.get("/ready")
+
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["wake_word"] is False
+    assert body["errors"]["wake_word"] == "missing key"
+
+
+def test_ready_accepts_stopped_wake_loop(monkeypatch):
+    _all_ok(monkeypatch)
+    monkeypatch.setattr(
+        service, "get_voice_settings", lambda: VoiceSettings(wake_enabled=True)
+    )
+    monkeypatch.setattr(service._wake_loop, "readiness", lambda: (True, None))
+
+    resp = client.get("/ready")
+
+    assert resp.status_code == 200
+    assert resp.json()["wake_word"] is True

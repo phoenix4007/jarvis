@@ -21,11 +21,15 @@ The CLI is DB-free (a diagnostic) — the event-logged paths are the service's
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
 
+import httpx
+
 from features.voice import playback, recording, stt, tts
+from features.voice.config import get_voice_settings
 
 
 def _read_text(args: argparse.Namespace) -> str:
@@ -101,6 +105,20 @@ def cmd_listen(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_wake(args: argparse.Namespace) -> int:
+    settings = get_voice_settings()
+    path = "/wake/status" if args.action == "status" else f"/wake/{args.action}"
+    method = "GET" if args.action == "status" else "POST"
+    try:
+        with httpx.Client(timeout=settings.request_timeout) as client:
+            resp = client.request(method, f"{settings.service_url}{path}")
+    except Exception as exc:
+        print(f"wake {args.action} failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(resp.json(), indent=2, sort_keys=True))
+    return 0 if resp.status_code < 400 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="features.voice.cli", description="JARVIS voice CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -124,6 +142,10 @@ def build_parser() -> argparse.ArgumentParser:
     lis.add_argument("--seconds", type=float, default=5.0, help="seconds to record (default 5)")
     lis.add_argument("--language", default=None, help="language code (default: VOICE_STT_LANGUAGE)")
     lis.set_defaults(func=cmd_listen)
+
+    wake = sub.add_parser("wake", help="control the service wake-word loop")
+    wake.add_argument("action", choices=["status", "start", "stop"])
+    wake.set_defaults(func=cmd_wake)
     return parser
 
 

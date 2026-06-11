@@ -38,6 +38,29 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _wake_sensitivity() -> float:
+    # Porcupine rejects values outside [0, 1]; an invalid env falls back to the
+    # default rather than taking the engine down at init.
+    value = _env_float("VOICE_WAKE_SENSITIVITY", 0.65)
+    return value if 0.0 <= value <= 1.0 else 0.65
+
+
+def _wake_vad_aggressiveness() -> int:
+    # webrtcvad accepts modes 0–3 only.
+    value = _env_int("VOICE_WAKE_VAD_AGGRESSIVENESS", 2)
+    return value if 0 <= value <= 3 else 2
+
+
 @dataclass(frozen=True)
 class VoiceSettings:
     # --- Piper TTS (CPU) ---------------------------------------------------
@@ -77,6 +100,36 @@ class VoiceSettings:
     max_upload_mb: int = field(default_factory=lambda: _env_int("VOICE_MAX_UPLOAD_MB", 25))
     max_record_seconds: int = field(
         default_factory=lambda: _env_int("VOICE_MAX_RECORD_SECONDS", 30)
+    )
+
+    # --- Wake word (Porcupine) + endpointing -------------------------------
+    # Continuous listening is opt-in; a fresh clone must never monitor a mic.
+    wake_enabled: bool = field(default_factory=lambda: _env_bool("VOICE_WAKE_ENABLED", False))
+    wake_autostart: bool = field(default_factory=lambda: _env_bool("VOICE_WAKE_AUTOSTART", True))
+    wake_store_transcript: bool = field(
+        default_factory=lambda: _env_bool("VOICE_WAKE_STORE_TRANSCRIPT", False)
+    )
+    picovoice_access_key_file: str = field(
+        default_factory=lambda: _env(
+            "VOICE_PICOVOICE_ACCESS_KEY_FILE", "/run/secrets/picovoice_access_key"
+        )
+    )
+    wake_keyword_path: str = field(
+        default_factory=lambda: _env(
+            "VOICE_WAKE_KEYWORD_PATH", "/run/porcupine/hey_jarvis_linux.ppn"
+        )
+    )
+    wake_sensitivity: float = field(default_factory=_wake_sensitivity)
+    wake_device: str = field(default_factory=lambda: _env("VOICE_WAKE_DEVICE", "cpu"))
+    wake_vad_aggressiveness: int = field(default_factory=_wake_vad_aggressiveness)
+    wake_endpoint_silence_ms: int = field(
+        default_factory=lambda: _env_int("VOICE_WAKE_ENDPOINT_SILENCE_MS", 800)
+    )
+    wake_no_speech_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("VOICE_WAKE_NO_SPEECH_TIMEOUT_SECONDS", 5.0)
+    )
+    wake_max_command_seconds: float = field(
+        default_factory=lambda: _env_float("VOICE_WAKE_MAX_COMMAND_SECONDS", 15.0)
     )
 
     @property

@@ -20,6 +20,7 @@ Runs only in the jarvis-voice container (piper + faster-whisper + paplay/parec).
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import tempfile
 from typing import Any, Optional
@@ -30,12 +31,55 @@ from pydantic import BaseModel, Field, field_validator
 
 from core import db
 from core.event_log import append_event
-from features.voice import playback, recording, stt, tts
+from features.voice import capture, playback, recording, stt, tts, wake
 from features.voice.config import get_voice_settings
 
 ACTOR = "jarvis-voice"
 
-app = FastAPI(title="JARVIS Voice")
+
+def _event_sink(
+    event_type: str,
+    payload: dict,
+    correlation_id: Optional[str],
+    causation_id: Optional[str],
+):
+    return append_event(
+        event_type,
+        actor=ACTOR,
+        payload=payload,
+        correlation_id=correlation_id,
+        causation_id=causation_id,
+    )
+
+
+_capture_manager = capture.AudioCaptureManager()
+_wake_loop = wake.WakeWordLoop(
+    _capture_manager,
+    event_sink=_event_sink,
+    settings_factory=lambda: get_voice_settings(),
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_voice_settings()
+    if settings.wake_enabled and settings.wake_autostart:
+        try:
+            _wake_loop.start(trigger="autostart")
+        except Exception as exc:
+            _wake_loop._fail(str(exc))
+    try:
+        yield
+    finally:
+        try:
+            _wake_loop.stop(trigger="shutdown")
+        except Exception:
+            pass
+        _capture_manager.stop()
+        wake.reset_porcupine()
+
+
+app = FastAPI(title="JARVIS Voice", lifespan=lifespan)
 _settings = get_voice_settings()
 
 
@@ -78,6 +122,12 @@ def _stt_ready() -> tuple[bool, Optional[str]]:
         return False, str(exc)
 
 
+def _wake_ready(settings) -> tuple[bool, Optional[str]]:
+    if not settings.wake_enabled:
+        return True, None
+    return _wake_loop.readiness()
+
+
 @app.get("/ready")
 def ready(response: Response) -> dict:
     settings = get_voice_settings()
@@ -87,8 +137,9 @@ def ready(response: Response) -> dict:
     pulse_ok = playback.pulse_ready()
     postgres_ok = db.ping()  # voice.transcribed/spoken must be loggable
     capture_source = recording.default_source()  # informational — does NOT gate
+    wake_ok, wake_err = _wake_ready(settings)
 
-    is_ready = tts_ok and stt_ok and pulse_ok and postgres_ok
+    is_ready = tts_ok and stt_ok and pulse_ok and postgres_ok and wake_ok
 
     body: dict[str, Any] = {
         "status": "ready" if is_ready else "not ready",
@@ -97,6 +148,7 @@ def ready(response: Response) -> dict:
         "pulse": pulse_ok,
         "postgres": postgres_ok,
         "capture_source": capture_source,
+        "wake_word": wake_ok if settings.wake_enabled else "disabled",
     }
     if settings.cuda_selected:
         # GPU is "up" only if the model actually loaded on CUDA — never faked.
@@ -106,6 +158,8 @@ def ready(response: Response) -> dict:
         errors["tts_model"] = tts_err
     if stt_err:
         errors["stt_model"] = stt_err
+    if wake_err:
+        errors["wake_word"] = wake_err
     if errors:
         body["errors"] = errors
 
@@ -114,8 +168,37 @@ def ready(response: Response) -> dict:
     return body
 
 
+@app.get("/wake/status")
+def wake_status() -> dict:
+    return _wake_loop.status()
+
+
+@app.post("/wake/start")
+def wake_start(response: Response) -> dict:
+    try:
+        _wake_loop.start(trigger="api")
+    except Exception as exc:
+        response.status_code = 503
+        return {"status": "failed", "error": str(exc), "wake": _wake_loop.status()}
+    return _wake_loop.status()
+
+
+@app.post("/wake/stop")
+def wake_stop(response: Response) -> dict:
+    if not get_voice_settings().wake_enabled:
+        response.status_code = 503
+        return {"status": "failed", "error": "wake word is disabled", "wake": _wake_loop.status()}
+    try:
+        _wake_loop.stop(trigger="api")
+    except Exception as exc:
+        response.status_code = 503
+        return {"status": "failed", "error": str(exc), "wake": _wake_loop.status()}
+    return _wake_loop.status()
+
+
 @app.post("/speak")
 def speak(req: SpeakRequest, response: Response) -> dict:
+    settings = get_voice_settings()
     fd, path = tempfile.mkstemp(suffix=".wav", prefix="jarvis-voice-")
     os.close(fd)
     try:
@@ -127,7 +210,7 @@ def speak(req: SpeakRequest, response: Response) -> dict:
             actor=ACTOR,
             payload={
                 "text_chars": len(req.text),
-                "model": _settings.model,
+                "model": settings.model,
                 "error": str(exc),
             },
             correlation_id=req.correlation_id,
@@ -142,7 +225,7 @@ def speak(req: SpeakRequest, response: Response) -> dict:
         actor=ACTOR,
         payload={
             "text_chars": len(req.text),
-            "model": _settings.model,
+            "model": settings.model,
             "sample_rate": result.sample_rate,
             "duration_s": result.duration_s,
         },
@@ -150,7 +233,7 @@ def speak(req: SpeakRequest, response: Response) -> dict:
     )
     return {
         "status": "spoken",
-        "model": _settings.model,
+        "model": settings.model,
         "sample_rate": result.sample_rate,
         "duration_s": result.duration_s,
     }
@@ -254,19 +337,20 @@ async def transcribe(
 
 @app.post("/listen")
 def listen(req: ListenRequest, response: Response) -> dict:
-    fd, path = tempfile.mkstemp(suffix=".wav", prefix="jarvis-listen-")
-    os.close(fd)
     try:
-        rec = recording.record_to_wav(req.seconds, path)
+        settings = get_voice_settings()
+        if req.seconds > settings.max_record_seconds:
+            raise recording.RecordingError(
+                f"requested {req.seconds}s exceeds VOICE_MAX_RECORD_SECONDS={settings.max_record_seconds}"
+            )
+        rec = _capture_manager.capture_exact(req.seconds)
     except recording.CaptureSourceUnavailable as exc:
-        _safe_remove(path)
         _log_transcription_failed(
             "listen", str(exc), duration_s=None, correlation_id=req.correlation_id
         )
         response.status_code = 503  # precondition: no mic routed in
         return {"status": "failed", "error": str(exc)}
     except Exception as exc:
-        _safe_remove(path)
         _log_transcription_failed(
             "listen", str(exc), duration_s=None, correlation_id=req.correlation_id
         )
@@ -274,15 +358,13 @@ def listen(req: ListenRequest, response: Response) -> dict:
         return {"status": "failed", "error": str(exc)}
 
     try:
-        result = stt.transcribe_file(path, language=req.language)
+        result = stt.transcribe_pcm(rec.pcm, language=req.language)
     except Exception as exc:
         _log_transcription_failed(
             "listen", str(exc), duration_s=rec.duration_s, correlation_id=req.correlation_id
         )
         response.status_code = 500
         return {"status": "failed", "error": str(exc)}
-    finally:
-        _safe_remove(path)
 
     append_event(
         "voice.transcribed",

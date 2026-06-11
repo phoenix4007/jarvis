@@ -123,6 +123,18 @@ services:
       VOICE_STT_VAD_MIN_SILENCE_MS: ${VOICE_STT_VAD_MIN_SILENCE_MS:-500}
       VOICE_MAX_UPLOAD_MB: ${VOICE_MAX_UPLOAD_MB:-25}
       VOICE_MAX_RECORD_SECONDS: ${VOICE_MAX_RECORD_SECONDS:-30}
+      # Wake word is private by default; Fahad opts in from .env.
+      VOICE_WAKE_ENABLED: ${VOICE_WAKE_ENABLED:-false}
+      VOICE_WAKE_AUTOSTART: ${VOICE_WAKE_AUTOSTART:-true}
+      VOICE_WAKE_STORE_TRANSCRIPT: ${VOICE_WAKE_STORE_TRANSCRIPT:-false}
+      VOICE_PICOVOICE_ACCESS_KEY_FILE: /run/secrets/picovoice_access_key
+      VOICE_WAKE_KEYWORD_PATH: /run/porcupine/hey_jarvis_linux.ppn
+      VOICE_WAKE_SENSITIVITY: ${VOICE_WAKE_SENSITIVITY:-0.65}
+      VOICE_WAKE_DEVICE: ${VOICE_WAKE_DEVICE:-cpu}
+      VOICE_WAKE_VAD_AGGRESSIVENESS: ${VOICE_WAKE_VAD_AGGRESSIVENESS:-2}
+      VOICE_WAKE_ENDPOINT_SILENCE_MS: ${VOICE_WAKE_ENDPOINT_SILENCE_MS:-800}
+      VOICE_WAKE_NO_SPEECH_TIMEOUT_SECONDS: ${VOICE_WAKE_NO_SPEECH_TIMEOUT_SECONDS:-5}
+      VOICE_WAKE_MAX_COMMAND_SECONDS: ${VOICE_WAKE_MAX_COMMAND_SECONDS:-15}
       # Local model load only — never reach Hugging Face at request time.
       HF_HUB_OFFLINE: "1"
       # NVIDIA runtime hand-off (the toolkit reads these).
@@ -136,8 +148,14 @@ services:
       # PulseAudio requires the auth cookie in addition to the socket.
       - ${VOICE_PULSE_SOCKET:-/run/user/1000/pulse/native}:/run/pulse/native
       - ${VOICE_PULSE_COOKIE:-/home/ahad/.config/pulse/cookie}:/root/.config/pulse/cookie:ro
+      # Mount the directory so Docker never silently turns a missing keyword file
+      # into a directory; readiness checks the .ppn path with is_file().
+      - ${VOICE_WAKE_KEYWORD_HOST_DIR:-./secrets/porcupine}:/run/porcupine:ro
+    secrets:
+      - picovoice_access_key
     ports:
-      - "8200:8200"
+      # Localhost-only control surface; Docker-network service DNS still works.
+      - "127.0.0.1:8200:8200"
     depends_on:
       jarvis-postgres:
         condition: service_healthy
@@ -165,3 +183,7 @@ services:
 
 volumes:
   jarvis-postgres-data:
+
+secrets:
+  picovoice_access_key:
+    file: ${VOICE_PICOVOICE_SECRET_SOURCE:-./secrets/picovoice_access_key.placeholder}

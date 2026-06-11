@@ -20,6 +20,7 @@ import time
 from functools import lru_cache
 from typing import Any, Optional
 
+import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.audio import decode_audio
 
@@ -68,24 +69,10 @@ def get_model() -> WhisperModel:
     )
 
 
-def transcribe_file(path: str, language: Optional[str] = None) -> dict[str, Any]:
-    """Transcribe the audio at ``path`` and return text + real metadata.
-
-    VAD (Silero, bundled — runs offline) is applied when enabled, with the
-    configured min-silence. ``condition_on_previous_text=False`` so the model
-    can't carry a hallucinated prior context forward across segments.
-    """
+def _transcribe_audio(audio: np.ndarray, language: Optional[str] = None) -> dict[str, Any]:
+    """Run faster-whisper on already-decoded 16 kHz mono float32 samples."""
     s = get_voice_settings()
     lang = language or s.stt_language or None
-
-    # Decode up front: undecodable bytes (a fake/corrupt upload) surface here as
-    # a clean AudioDecodeError (→ 400) rather than an opaque model failure
-    # (→ 500). Passing the decoded samples to transcribe() also avoids decoding
-    # twice — this is the same decode_audio faster-whisper runs internally.
-    try:
-        audio = decode_audio(path, sampling_rate=SAMPLE_RATE)
-    except Exception as exc:  # PyAV InvalidDataError et al. on malformed input
-        raise AudioDecodeError(f"could not decode audio: {exc}") from exc
 
     model = get_model()
 
@@ -131,3 +118,34 @@ def transcribe_file(path: str, language: Optional[str] = None) -> dict[str, Any]
         "compute_type": s.stt_compute_type,
         "segments": seg_meta,
     }
+
+
+def transcribe_file(path: str, language: Optional[str] = None) -> dict[str, Any]:
+    """Transcribe the audio at ``path`` and return text + real metadata.
+
+    VAD (Silero, bundled — runs offline) is applied when enabled, with the
+    configured min-silence. ``condition_on_previous_text=False`` so the model
+    can't carry a hallucinated prior context forward across segments.
+    """
+    # Decode up front: undecodable bytes (a fake/corrupt upload) surface here as
+    # a clean AudioDecodeError (→ 400) rather than an opaque model failure
+    # (→ 500). Passing the decoded samples to transcribe() also avoids decoding
+    # twice — this is the same decode_audio faster-whisper runs internally.
+    try:
+        audio = decode_audio(path, sampling_rate=SAMPLE_RATE)
+    except Exception as exc:  # PyAV InvalidDataError et al. on malformed input
+        raise AudioDecodeError(f"could not decode audio: {exc}") from exc
+
+    return _transcribe_audio(audio, language=language)
+
+
+def transcribe_pcm(pcm: bytes, language: Optional[str] = None) -> dict[str, Any]:
+    """Transcribe raw 16 kHz mono s16le PCM from memory."""
+    if not pcm:
+        raise AudioDecodeError("empty PCM audio")
+    if len(pcm) % 2:
+        raise AudioDecodeError("PCM audio has an odd byte count")
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if samples.size == 0:
+        raise AudioDecodeError("PCM audio has no samples")
+    return _transcribe_audio(samples, language=language)

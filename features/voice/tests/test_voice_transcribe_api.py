@@ -140,9 +140,12 @@ def test_transcribe_invalid_audio_returns_400_and_logs(db_available):
 
 def test_listen_success_logs_voice_transcribed(db_available, monkeypatch):
     cid = str(uuid.uuid4())
-    rec = recording.RecordingResult("p.wav", 16000, 80000, 5.0, source="mic.source")
-    monkeypatch.setattr(recording, "record_to_wav", lambda seconds, path, **k: rec)
-    monkeypatch.setattr(stt, "transcribe_file", lambda path, language=None: dict(_FAKE_RESULT))
+    from features.voice import capture
+
+    rec = capture.PcmCaptureResult(b"\x00\x00" * 80000, 16000, 80000, 5.0, source="mic.source")
+    monkeypatch.setattr(service._capture_manager, "capture_exact", lambda seconds: rec)
+    monkeypatch.setattr(recording, "record_to_wav", lambda *a, **k: (_ for _ in ()).throw(AssertionError("service /listen must not spawn its own parec")))
+    monkeypatch.setattr(stt, "transcribe_pcm", lambda pcm, language=None: dict(_FAKE_RESULT))
 
     resp = client.post("/listen", json={"seconds": 5, "correlation_id": cid})
     assert resp.status_code == 200
@@ -161,10 +164,10 @@ def test_listen_success_logs_voice_transcribed(db_available, monkeypatch):
 def test_listen_fails_cleanly_without_capture_source(db_available, monkeypatch):
     cid = str(uuid.uuid4())
 
-    def no_source(seconds, path, **k):
+    def no_source(seconds):
         raise recording.CaptureSourceUnavailable("no capture source available")
 
-    monkeypatch.setattr(recording, "record_to_wav", no_source)
+    monkeypatch.setattr(service._capture_manager, "capture_exact", no_source)
 
     resp = client.post("/listen", json={"seconds": 5, "correlation_id": cid})
     assert resp.status_code == 503  # clean failure, not a hang/500

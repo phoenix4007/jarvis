@@ -6,6 +6,7 @@ the tests assert wiring without emitting audio.
 
 from __future__ import annotations
 
+import json
 import wave
 
 from features.voice import cli, playback, recording, stt, tts
@@ -133,3 +134,63 @@ def test_listen_command_records_then_transcribes(capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "mic.source" in out
     assert "voice system online" in out
+
+
+def test_wake_cli_status_uses_service_http(capsys, monkeypatch):
+    requests = []
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"enabled": False, "state": "stopped", "access_key": "missing"}
+
+    class _Client:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def request(self, method, url):
+            requests.append((method, url))
+            return _Resp()
+
+    monkeypatch.setattr(cli.httpx, "Client", _Client)
+
+    rc = cli.main(["wake", "status"])
+
+    assert rc == 0
+    assert requests == [("GET", "http://jarvis-voice:8200/wake/status")]
+    assert json.loads(capsys.readouterr().out)["state"] == "stopped"
+
+
+def test_wake_cli_start_failure_returns_nonzero(capsys, monkeypatch):
+    class _Resp:
+        status_code = 503
+
+        def json(self):
+            return {"status": "failed"}
+
+    class _Client:
+        def __init__(self, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def request(self, method, url):
+            assert method == "POST"
+            assert url.endswith("/wake/start")
+            return _Resp()
+
+    monkeypatch.setattr(cli.httpx, "Client", _Client)
+
+    assert cli.main(["wake", "start"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"

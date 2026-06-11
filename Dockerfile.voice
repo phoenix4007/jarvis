@@ -52,4 +52,6 @@ ENV HF_HUB_OFFLINE=1
 # Application source.
 COPY . .
 
+# Keep uvicorn single-worker: the wake loop and AudioCaptureManager are
+# per-process state, so multiple workers would compete for the microphone.
 CMD ["uvicorn", "features.voice.service:app", "--host", "0.0.0.0", "--port", "8200"]

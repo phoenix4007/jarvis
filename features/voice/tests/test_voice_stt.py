@@ -102,6 +102,25 @@ def test_transcribe_file_rejects_undecodable_audio(tmp_path):
         stt.transcribe_file(str(bad))
 
 
+def test_transcribe_pcm_uses_same_model_path(monkeypatch):
+    fake = _FakeModel()
+    seen = {}
+
+    def transcribe(audio, **kwargs):
+        seen["audio"] = audio
+        return _FakeModel.transcribe(fake, audio, **kwargs)
+
+    fake.transcribe = transcribe
+    monkeypatch.setattr(stt, "get_model", lambda: fake)
+    monkeypatch.setattr(stt, "get_voice_settings", lambda: VoiceSettings(stt_vad_enabled=True))
+
+    result = stt.transcribe_pcm(b"\x00\x00" * 1600)
+
+    assert isinstance(seen["audio"], np.ndarray)
+    assert seen["audio"].dtype == np.float32
+    assert result["text"] == "hello"
+
+
 # --- REAL transcription on the baked model (CPU int8) ----------------------
 
 @pytest.fixture(scope="session")
