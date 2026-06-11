@@ -81,7 +81,7 @@
 - Live default posture: all 5 services healthy; `/ready` → 200 with `wake_word: "disabled"` and `gpu: true`; `/wake/status` → stopped, `access_key: "missing"`, `engine_version: "4.0.2"`; `/wake/start` with defaults → 503 clear disabled error; `ss -tlnp` shows `127.0.0.1:8200`; live `/listen` still works and uses CUDA STT.
 **Blockers:** Live Porcupine acceptance is pending Fahad's real Picovoice AccessKey and custom Linux Porcupine 4.x `Hey JARVIS` `.ppn`.
 **Next:** Manual Task 1.4 live acceptance; do not start 1.5 until it passes.
-**Commits:** pending — `Task 1.4: continuous wake word loop with private defaults`.
+**Commits:** `62bf808` Task 1.4: continuous wake word loop with private defaults.
 
 ### [2026-06-03] — [Week 1, Day 3] — Task 1.3 hardening: non-blocking /transcribe, 400 on invalid audio, exact-length capture
 **Did:**
