@@ -83,7 +83,7 @@
 - Mid-verification the host `nvidia_uvm` module wedged (CUDA "unknown error", ct2 device count 0) after concurrent GPU containers; Fahad reloaded `nvidia_uvm`, CUDA returned (device count 1), voice came back healthy with `gpu:true`. Environmental, not code — the STT/CUDA path was untouched.
 **Blockers:** none. Live Porcupine acceptance still pending Fahad's real Picovoice AccessKey + custom Linux 4.x `Hey JARVIS` `.ppn` (now safely git-ignored).
 **Next:** Manual Task 1.4 live acceptance; do not start 1.5 until it passes.
-**Commits:** `<filled at commit>` Task 1.4 ownership: fix secrets gitignore, harden wake loop, stricter tests.
+**Commits:** `1babe0b` Task 1.4 ownership: fix secrets gitignore, harden wake loop, stricter tests.
 
 ### [2026-06-11] — [Week 1] — Task 1.4 implementation: continuous wake loop, chime, VAD endpointing, private defaults
 **Did:**
