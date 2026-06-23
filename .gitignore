@@ -2,8 +2,11 @@
 .env.*
 !.env.example
 data/
-secrets/
-!secrets/
+# Ignore ALL real secret material under secrets/ (Picovoice key, .ppn keyword
+# files, the porcupine/ subdir) — track only the empty placeholder so a fresh
+# clone can `compose up` in disabled mode. The old `secrets/` + `!secrets/`
+# pair re-included the whole dir and left real keys trackable.
+secrets/*
 !secrets/picovoice_access_key.placeholder
 .credentials/
 *.log

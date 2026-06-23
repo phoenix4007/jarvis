@@ -52,3 +52,18 @@ def test_real_webrtcvad_accepts_30ms_16khz_frame():
     frame = _frame()
     for mode in range(4):
         assert isinstance(webrtcvad.Vad(mode).is_speech(frame, 16000), bool)
+
+
+def test_endpoint_rejects_wrong_frame_size():
+    """A frame that is not exactly 30 ms / 16 kHz / mono s16le is a contract
+    violation — surface it instead of mis-feeding WebRTC VAD."""
+    import pytest
+
+    ep = endpointing.SpeechEndpoint(endpointing.EndpointConfig(), vad=_Vad([True]))
+    with pytest.raises(ValueError):
+        ep.process(b"\x00\x00" * 100)  # 200 bytes, not FRAME_BYTES (960)
+
+
+def test_frame_bytes_is_30ms_16khz_mono_s16le():
+    # 16000 Hz * 0.03 s * 2 bytes = 960 bytes; lock the constant.
+    assert endpointing.FRAME_BYTES == 960

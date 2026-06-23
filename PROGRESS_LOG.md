@@ -22,13 +22,13 @@
 *(Claude Code updates these 3 lines at the end of every session.)*
 
 - **Phase / Week:** Week 1 — Foundation
-- **Last completed:** Task 1.4 implementation/default verification — continuous wake-word architecture in `jarvis-voice`: `AudioCaptureManager` single mic owner, Porcupine/WebRTC VAD wake loop, activation chime, in-memory `/listen` + wake STT, `/wake/status|start|stop`, Docker secret + localhost-only voice port, private defaults (`VOICE_WAKE_ENABLED=false`, transcript storage off). All 5 services healthy in default-disabled mode; **97 tests green (75 voice + 22 core)**.
+- **Last completed:** Task 1.4 **Claude Code ownership pass** — reviewed Codex's wake-word implementation against `docs/TASK_1.4_PLAN.md` + Tasks 1.1–1.3, fixed a real `.gitignore` security hole (real Picovoice key + `.ppn` were trackable), hardened the always-on wake loop (cached engine out of the per-frame path, `frame_length` check), and made the tests stricter (the old `/wake/status` redaction test mocked `status()` itself). Re-verified in Docker: all 5 services healthy with `gpu:true`, **107 tests green (85 voice + 22 core)**, default-disabled wake posture + live `/listen` confirmed.
 - **Next task:** Manual Task 1.4 live acceptance with Fahad's real Picovoice AccessKey + custom Linux `Hey JARVIS` `.ppn` — 5 wake→chime→phrase cycles, silence recovery, stop/start audit. Do **not** start 1.5 until this passes.
 
 ---
 
 ## ⬛ NEXT UP (the immediate queue)
-1. **Manual Task 1.4 live acceptance (Fahad):** put real Picovoice key at `secrets/picovoice_access_key`, custom Porcupine 4.x Linux `.ppn` at `secrets/porcupine/hey_jarvis_linux.ppn`, opt in with `.env`, then verify 5 consecutive "Hey JARVIS" → chime → phrase cycles, silence recovery, and stop/start audit.
+1. **Manual Task 1.4 live acceptance (Fahad):** put real Picovoice key at `secrets/picovoice_access_key`, custom Porcupine 4.x Linux `.ppn` at `secrets/porcupine/hey_jarvis_linux.ppn`, opt in with `.env`, then verify 5 consecutive "Hey JARVIS" → chime → phrase cycles, silence recovery, and stop/start audit. (Both files are now correctly git-ignored — verified a `git add -A` stages neither.)
 2. **Manual acceptance for 1.3 (Fahad):** speak a phrase into the mic and run `docker compose exec jarvis-voice python -m features.voice.cli listen --seconds 5` (or `POST /listen`); confirm the transcript is correct. The capture→CUDA-STT path is verified working; only the spoken-phrase confirmation is outstanding.
 3. One-time manual verification (Build Guide / CLAUDE.md): confirm the real push path once with `JARVIS_GIT_PUSH_ENABLED=true` against a throwaway branch — left to Fahad, tests never push.
 4. After live wake acceptance passes: 1.5 (voice ↔ core ↔ router loop) → 1.6 (memory, Claude Code) → 1.7 (personality).
@@ -66,6 +66,24 @@
 
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
+
+### [2026-06-24] — [Week 1] — Task 1.4 ownership (Claude Code): secrets gitignore fix, wake-loop hardening, stricter tests, full re-verify
+**Did:**
+- Took ownership of Task 1.4 (Codex had completed it) and verified it against `docs/TASK_1.4_PLAN.md` and Tasks 1.1–1.3 — reviewed every voice module + test, not just the plan. The runtime architecture (single-owner `AudioCaptureManager`, Porcupine→chime→WebRTC-VAD→in-memory CUDA STT, opt-in/private defaults, localhost-only port) matched the plan and works; the gaps were a security hole and tests that asserted privacy without proving it.
+- **Fixed a real `.gitignore` security hole.** The old `secrets/` + `!secrets/` pair re-included the whole dir, so `git check-ignore` confirmed `secrets/picovoice_access_key` and `secrets/porcupine/*.ppn` were **NOT** ignored — a `git add` during live acceptance (the documented next step) would have committed Fahad's Picovoice key + custom keyword. Replaced with `secrets/*` + `!secrets/picovoice_access_key.placeholder`; verified that dropping a real key and a `.ppn` then `git add -A` stages neither (only the placeholder is tracked).
+- **Hardened the always-on wake loop (`wake.py`):** hoisted the cached Porcupine engine out of the per-frame hot path (it rebuilt `VoiceSettings` ~31×/s) and precomputed the 512-sample `struct` unpack; added an engine `frame_length`==512 check next to the existing `sample_rate` check so a mismatched model fails fast instead of mis-feeding frames.
+- **Made tests stricter (+10 net, 75→85 voice).** Replaced the `/wake/status` redaction test that *monkeypatched `status()` itself* (proved nothing) with one that runs the REAL `status()` against a real key file and asserts the key value never appears. Added end-to-end `_handle_detection` coverage: chime-played-then-flushed-before-transcription, `no_speech`→`voice.wake_failed` (correlation/causation intact), `VOICE_WAKE_STORE_TRANSCRIPT=false` scrubbing transcript + segment text through the real cycle, wake STT failure→`voice.transcription_failed` (no text leak, causation intact), readiness-disabled-needs-no-key/`.ppn`, `frame_length` mismatch rejection, WebRTC-VAD wrong-frame-size rejection, and the 960-byte frame constant. Plus `/wake/stop`-disabled→503.
+**Decisions:**
+- No 1.5 behavior added; scope held at transcript/events. Did **not** switch the CUDA-first default to CPU to force health — that would violate the locked decision and produce a misleading "healthy".
+- The `.gitignore` fix exceeds the plan's literal text but directly serves its privacy requirement ("real secrets and `.ppn` files stay under ignored `secrets/`").
+**State (all green, in Docker):**
+- `docker compose build jarvis-voice jarvis-core` → built. `docker compose up -d` → **all 5 services healthy**.
+- `docker compose run --rm jarvis-voice pytest features/voice/tests -q` → **85 passed**. `docker compose run --rm jarvis-core pytest -q` → **22 passed** (107 total).
+- `/ready` → 200 `{wake_word:"disabled", gpu:true, tts/stt/pulse/postgres true}`. `/wake/status` → `enabled:false, state:stopped, access_key:"missing"`, engine `4.0.2`, no key value. Port `127.0.0.1:8200` only. Live `/listen` (2 s) → 200 `source:listen, device:cuda, duration_s:2.0`, empty transcript on silence (fail-to-nothing); `voice.transcribed(source=listen)` row logged with **no raw-audio key**.
+- Mid-verification the host `nvidia_uvm` module wedged (CUDA "unknown error", ct2 device count 0) after concurrent GPU containers; Fahad reloaded `nvidia_uvm`, CUDA returned (device count 1), voice came back healthy with `gpu:true`. Environmental, not code — the STT/CUDA path was untouched.
+**Blockers:** none. Live Porcupine acceptance still pending Fahad's real Picovoice AccessKey + custom Linux 4.x `Hey JARVIS` `.ppn` (now safely git-ignored).
+**Next:** Manual Task 1.4 live acceptance; do not start 1.5 until it passes.
+**Commits:** `<filled at commit>` Task 1.4 ownership: fix secrets gitignore, harden wake loop, stricter tests.
 
 ### [2026-06-11] — [Week 1] — Task 1.4 implementation: continuous wake loop, chime, VAD endpointing, private defaults
 **Did:**

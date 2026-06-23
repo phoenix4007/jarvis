@@ -18,7 +18,10 @@ from features.voice import capture, endpointing, playback, stt
 from features.voice.config import VoiceSettings, get_voice_settings
 from features.voice.recording import SAMPLE_RATE, SAMPLE_WIDTH
 
-PORCUPINE_FRAME_BYTES = 512 * SAMPLE_WIDTH
+PORCUPINE_FRAME_LENGTH = 512  # Porcupine's fixed samples-per-process value
+PORCUPINE_FRAME_BYTES = PORCUPINE_FRAME_LENGTH * SAMPLE_WIDTH
+# Built once: unpacking a 1024-byte frame into 512 int16 every 32 ms is hot.
+_PORCUPINE_UNPACK = struct.Struct("<" + "h" * PORCUPINE_FRAME_LENGTH)
 
 
 class WakeConfigError(RuntimeError):
@@ -69,14 +72,20 @@ def get_porcupine(settings: Optional[VoiceSettings] = None):
             )
         except Exception as exc:
             raise WakeConfigError(str(exc)) from exc
+        # The capture/unpack pipeline assumes Porcupine's 16 kHz / 512-sample
+        # frame contract; reject any engine that disagrees instead of silently
+        # feeding it wrong-sized frames at runtime.
+        mismatch = None
         if engine.sample_rate != SAMPLE_RATE:
+            mismatch = f"sample_rate {engine.sample_rate} != required {SAMPLE_RATE}"
+        elif getattr(engine, "frame_length", PORCUPINE_FRAME_LENGTH) != PORCUPINE_FRAME_LENGTH:
+            mismatch = f"frame_length {engine.frame_length} != required {PORCUPINE_FRAME_LENGTH}"
+        if mismatch:
             try:
                 engine.delete()
             finally:
                 pass
-            raise WakeConfigError(
-                f"Porcupine sample_rate {engine.sample_rate} != required {SAMPLE_RATE}"
-            )
+            raise WakeConfigError(f"Porcupine {mismatch}")
         _porcupine = engine
         return _porcupine
 
@@ -238,6 +247,14 @@ class WakeWordLoop:
 
     def _run(self) -> None:
         sub = self.manager.subscribe()
+        # start() already created + validated the engine; fetch the cached
+        # instance once rather than rebuilding settings on every frame.
+        try:
+            porcupine = get_porcupine(self.settings_factory())
+        except Exception as exc:
+            self._fail(str(exc))
+            sub.close()
+            return
         assembler = capture.FrameAssembler(PORCUPINE_FRAME_BYTES)
         try:
             while not self._stop.is_set():
@@ -254,9 +271,8 @@ class WakeWordLoop:
                 for frame in assembler.push(chunk):
                     if self._stop.is_set():
                         return
-                    pcm = struct.unpack_from("<" + "h" * (len(frame) // SAMPLE_WIDTH), frame)
                     try:
-                        detected = get_porcupine(self.settings_factory()).process(pcm) >= 0
+                        detected = porcupine.process(_PORCUPINE_UNPACK.unpack(frame)) >= 0
                     except Exception as exc:
                         self._fail(str(exc))
                         return
