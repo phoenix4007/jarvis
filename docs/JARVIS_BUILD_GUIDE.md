@@ -139,7 +139,7 @@ Each task lists the **instruction intent** and the **acceptance check**. Hand th
 | 1.1 | Scaffold the repo per **PRD §3 Code Organization** (`core/`, `features/` with `base.py` Feature contract, `skills/`, `interfaces/`); `docker-compose` (core, web, postgres+pgvector, redis) with **real healthchecks** (`pg_isready`, `redis-cli ping`, web `/health`+`/ready`, core readiness); `.env`; Postgres **event-log schema first** (with `vector` extension enabled); LLM router skeleton; Git remote + auto-commit helper | `docker compose ps` shows all services **healthy** (not merely running); the Feature contract exists and the router discovers a stub feature; a test skill auto-commits and pushes |
 | 1.2 | Build the `voice` container (audio passthrough: `/dev/snd` + Pulse/PipeWire socket): Piper TTS speaking a test phrase | JARVIS says a sentence aloud from the container |
 | 1.3 | Add Whisper STT to the voice bridge | your speech is transcribed accurately |
-| 1.4 | Add Porcupine wake word → record → transcribe | "Hey JARVIS" produces a transcript |
+| 1.4 | Add openWakeWord wake word → record → transcribe | "Hey JARVIS" produces a transcript |
 | 1.5 | Wire voice bridge ↔ core ↔ LLM router (Codex bulk path) ↔ Piper | full spoken conversation loop works |
 | 1.6 | Build memory: event log + structured state + semantic vectors (pgvector), retrieval, end-of-session fact extraction | "my name is Fahad" → restart containers → JARVIS recalls it |
 | 1.7 | Load personality + memory at startup | JARVIS boots with character and knows you |

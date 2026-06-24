@@ -143,7 +143,7 @@ def test_wake_cli_status_uses_service_http(capsys, monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"enabled": False, "state": "stopped", "access_key": "missing"}
+            return {"enabled": False, "state": "stopped", "engine": "openwakeword"}
 
     class _Client:
         def __init__(self, timeout=None):

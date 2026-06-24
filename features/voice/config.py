@@ -48,11 +48,12 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _wake_sensitivity() -> float:
-    # Porcupine rejects values outside [0, 1]; an invalid env falls back to the
-    # default rather than taking the engine down at init.
-    value = _env_float("VOICE_WAKE_SENSITIVITY", 0.65)
-    return value if 0.0 <= value <= 1.0 else 0.65
+def _wake_threshold() -> float:
+    # openWakeWord scores each frame in [0, 1]; detection fires at/above this
+    # threshold. An out-of-range env falls back to the default rather than making
+    # the loop un-triggerable (1.0) or trigger-happy (0.0).
+    value = _env_float("VOICE_WAKE_THRESHOLD", 0.5)
+    return value if 0.0 <= value <= 1.0 else 0.5
 
 
 def _wake_vad_aggressiveness() -> int:
@@ -102,25 +103,33 @@ class VoiceSettings:
         default_factory=lambda: _env_int("VOICE_MAX_RECORD_SECONDS", 30)
     )
 
-    # --- Wake word (Porcupine) + endpointing -------------------------------
+    # --- Wake word (openWakeWord) + endpointing ----------------------------
     # Continuous listening is opt-in; a fresh clone must never monitor a mic.
+    # openWakeWord runs locally on its ONNX backend (no key, no cloud). The
+    # pretrained "hey jarvis" model + the shared melspectrogram/embedding feature
+    # models are baked into the image under wake_model_dir at build time, so the
+    # runtime is fully offline — no first-request download.
     wake_enabled: bool = field(default_factory=lambda: _env_bool("VOICE_WAKE_ENABLED", False))
     wake_autostart: bool = field(default_factory=lambda: _env_bool("VOICE_WAKE_AUTOSTART", True))
     wake_store_transcript: bool = field(
         default_factory=lambda: _env_bool("VOICE_WAKE_STORE_TRANSCRIPT", False)
     )
-    picovoice_access_key_file: str = field(
+    # Directory holding the baked openWakeWord models (wake + melspectrogram +
+    # embedding). Feature models are loaded from here alongside the wake model.
+    wake_model_dir: str = field(
+        default_factory=lambda: _env("VOICE_WAKE_MODEL_DIR", "/models/openwakeword")
+    )
+    # The wake-word classifier model itself (ONNX). Swap to a custom-trained
+    # model by pointing this at a different .onnx in wake_model_dir.
+    wake_model_path: str = field(
         default_factory=lambda: _env(
-            "VOICE_PICOVOICE_ACCESS_KEY_FILE", "/run/secrets/picovoice_access_key"
+            "VOICE_WAKE_MODEL_PATH", "/models/openwakeword/hey_jarvis_v0.1.onnx"
         )
     )
-    wake_keyword_path: str = field(
-        default_factory=lambda: _env(
-            "VOICE_WAKE_KEYWORD_PATH", "/run/porcupine/hey_jarvis_linux.ppn"
-        )
+    wake_threshold: float = field(default_factory=_wake_threshold)
+    wake_inference_framework: str = field(
+        default_factory=lambda: _env("VOICE_WAKE_INFERENCE_FRAMEWORK", "onnx")
     )
-    wake_sensitivity: float = field(default_factory=_wake_sensitivity)
-    wake_device: str = field(default_factory=lambda: _env("VOICE_WAKE_DEVICE", "cpu"))
     wake_vad_aggressiveness: int = field(default_factory=_wake_vad_aggressiveness)
     wake_endpoint_silence_ms: int = field(
         default_factory=lambda: _env_int("VOICE_WAKE_ENDPOINT_SILENCE_MS", 800)
@@ -140,6 +149,16 @@ class VoiceSettings:
     def stt_model_path(self) -> str:
         """Local directory the baked faster-whisper model lives in."""
         return os.path.join(self.stt_model_dir, self.stt_model)
+
+    @property
+    def wake_model_key(self) -> str:
+        """The score key openWakeWord exposes for the wake model.
+
+        openWakeWord names a loaded model by its filename without the extension
+        (e.g. ``hey_jarvis_v0.1.onnx`` -> ``hey_jarvis_v0.1``), so the prediction
+        dict is keyed by this. Derived from the path so a custom model works too.
+        """
+        return os.path.splitext(os.path.basename(self.wake_model_path))[0]
 
     @property
     def cuda_selected(self) -> bool:

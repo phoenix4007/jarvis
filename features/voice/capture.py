@@ -3,7 +3,7 @@
 ``AudioCaptureManager`` is the single microphone owner inside the service
 process. It holds one long-lived ``parec`` stream and fans raw PCM chunks out to
 subscribers. Consumers re-frame independently because a ``parec`` read does not
-line up with Porcupine or WebRTC VAD frame sizes.
+line up with openWakeWord or WebRTC VAD frame sizes.
 """
 
 from __future__ import annotations

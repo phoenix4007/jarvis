@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
         _capture_manager.stop()
-        wake.reset_porcupine()
+        wake.reset_model()
 
 
 app = FastAPI(title="JARVIS Voice", lifespan=lifespan)

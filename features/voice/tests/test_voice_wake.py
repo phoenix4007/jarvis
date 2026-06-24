@@ -1,4 +1,8 @@
-"""Porcupine wake loop helpers and privacy-sensitive event payloads."""
+"""openWakeWord wake loop helpers and privacy-sensitive event payloads.
+
+Deterministic and credential-free: openWakeWord's ``Model`` is faked, so no real
+ONNX model files or audio are needed. Real WebRTC VAD is exercised elsewhere.
+"""
 
 from __future__ import annotations
 
@@ -6,82 +10,119 @@ import threading
 import time
 import uuid
 
+import numpy as np
 import pytest
 
 from features.voice import endpointing, wake
 from features.voice.config import VoiceSettings
 
 
-class _FakePorcupine:
-    sample_rate = 16000
-    frame_length = 512
+class _FakeOWWModel:
+    """Stand-in for openwakeword.model.Model with a fixed per-frame score."""
 
-    def __init__(self):
-        self.deleted = False
+    def __init__(self, score: float = 0.0, *, key: str = "hey_jarvis_v0.1"):
+        self._score = score
+        self.models = {key: object()}
+        self._key = key
+        self.reset_calls = 0
+        self.predicted: list[int] = []
 
-    def process(self, frame):
-        return -1
+    def predict(self, samples):
+        self.predicted.append(len(samples))
+        return {self._key: self._score}
 
-    def delete(self):
-        self.deleted = True
+    def reset(self):
+        self.reset_calls += 1
 
 
-def test_get_porcupine_uses_secret_file_keyword_sensitivity_and_cpu(tmp_path, monkeypatch):
-    wake.reset_porcupine()
-    key = tmp_path / "key"
-    key.write_text("secret\n")
-    ppn = tmp_path / "hey_jarvis_linux.ppn"
-    ppn.write_bytes(b"ppn")
+def _make_model_files(tmp_path):
+    """Create the three local model files the loader checks for."""
+    wake_path = tmp_path / "hey_jarvis_v0.1.onnx"
+    wake_path.write_bytes(b"wake")
+    (tmp_path / "melspectrogram.onnx").write_bytes(b"mel")
+    (tmp_path / "embedding_model.onnx").write_bytes(b"emb")
+    return wake_path
+
+
+def _settings(tmp_path, **overrides):
+    base = dict(
+        wake_enabled=True,
+        wake_model_dir=str(tmp_path),
+        wake_model_path=str(tmp_path / "hey_jarvis_v0.1.onnx"),
+        wake_inference_framework="onnx",
+    )
+    base.update(overrides)
+    return VoiceSettings(**base)
+
+
+# --- Model loading ---------------------------------------------------------
+
+def test_get_model_loads_from_local_paths(tmp_path, monkeypatch):
+    wake.reset_model()
+    _make_model_files(tmp_path)
     created = []
-    fake = _FakePorcupine()
+    fake = _FakeOWWModel()
 
-    def create(**kwargs):
+    def Model(**kwargs):
         created.append(kwargs)
         return fake
 
-    monkeypatch.setattr(wake.pvporcupine, "create", create)
-    settings = VoiceSettings(
-        wake_enabled=True,
-        picovoice_access_key_file=str(key),
-        wake_keyword_path=str(ppn),
-        wake_sensitivity=0.42,
-        wake_device="cpu",
-    )
+    monkeypatch.setattr(wake.oww_model, "Model", Model)
+    settings = _settings(tmp_path, wake_threshold=0.42)
 
-    assert wake.get_porcupine(settings) is fake
-    assert wake.get_porcupine(settings) is fake
+    assert wake.get_model(settings) is fake
+    assert wake.get_model(settings) is fake  # cached — built once
     assert len(created) == 1
-    assert created[0]["access_key"] == "secret"
-    assert created[0]["keyword_paths"] == [str(ppn)]
-    assert created[0]["sensitivities"] == [0.42]
-    assert created[0]["device"] == "cpu"
-    wake.reset_porcupine()
-    assert fake.deleted is True
+    assert created[0]["wakeword_models"] == [str(tmp_path / "hey_jarvis_v0.1.onnx")]
+    assert created[0]["melspec_model_path"] == str(tmp_path / "melspectrogram.onnx")
+    assert created[0]["embedding_model_path"] == str(tmp_path / "embedding_model.onnx")
+    assert created[0]["inference_framework"] == "onnx"
+    wake.reset_model()
 
 
-def test_concurrent_first_init_creates_porcupine_once(tmp_path, monkeypatch):
-    wake.reset_porcupine()
-    key = tmp_path / "key"
-    key.write_text("secret")
-    ppn = tmp_path / "wake.ppn"
-    ppn.write_bytes(b"ppn")
-    fake = _FakePorcupine()
+def test_get_model_missing_wake_file_is_hard_error(tmp_path):
+    wake.reset_model()
+    # No model files created at all.
+    with pytest.raises(wake.WakeConfigError, match="wake model file is missing"):
+        wake.get_model(_settings(tmp_path))
+
+
+def test_get_model_missing_feature_model_is_hard_error(tmp_path):
+    wake.reset_model()
+    (tmp_path / "hey_jarvis_v0.1.onnx").write_bytes(b"wake")  # only the wake model
+    with pytest.raises(wake.WakeConfigError, match="melspectrogram model is missing"):
+        wake.get_model(_settings(tmp_path))
+
+
+def test_get_model_rejects_when_configured_key_absent(tmp_path, monkeypatch):
+    """If the loaded model doesn't expose the configured key, fail fast rather
+    than scanning forever and never triggering."""
+    wake.reset_model()
+    _make_model_files(tmp_path)
+    monkeypatch.setattr(
+        wake.oww_model, "Model", lambda **k: _FakeOWWModel(key="some_other_model")
+    )
+    with pytest.raises(wake.WakeConfigError, match="not found"):
+        wake.get_model(_settings(tmp_path))
+    wake.reset_model()
+
+
+def test_concurrent_first_init_creates_model_once(tmp_path, monkeypatch):
+    wake.reset_model()
+    _make_model_files(tmp_path)
+    fake = _FakeOWWModel()
     calls = []
 
-    def create(**kwargs):
+    def Model(**kwargs):
         time.sleep(0.05)
         calls.append(kwargs)
         return fake
 
-    monkeypatch.setattr(wake.pvporcupine, "create", create)
-    settings = VoiceSettings(
-        wake_enabled=True,
-        picovoice_access_key_file=str(key),
-        wake_keyword_path=str(ppn),
-    )
+    monkeypatch.setattr(wake.oww_model, "Model", Model)
+    settings = _settings(tmp_path)
 
     results = []
-    threads = [threading.Thread(target=lambda: results.append(wake.get_porcupine(settings))) for _ in range(2)]
+    threads = [threading.Thread(target=lambda: results.append(wake.get_model(settings))) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -89,29 +130,10 @@ def test_concurrent_first_init_creates_porcupine_once(tmp_path, monkeypatch):
 
     assert results == [fake, fake]
     assert len(calls) == 1
-    wake.reset_porcupine()
+    wake.reset_model()
 
 
-def test_sample_rate_mismatch_is_hard_error(tmp_path, monkeypatch):
-    wake.reset_porcupine()
-    key = tmp_path / "key"
-    key.write_text("secret")
-    ppn = tmp_path / "wake.ppn"
-    ppn.write_bytes(b"ppn")
-
-    class Bad(_FakePorcupine):
-        sample_rate = 8000
-
-    monkeypatch.setattr(wake.pvporcupine, "create", lambda **k: Bad())
-    with pytest.raises(wake.WakeConfigError):
-        wake.get_porcupine(
-            VoiceSettings(
-                wake_enabled=True,
-                picovoice_access_key_file=str(key),
-                wake_keyword_path=str(ppn),
-            )
-        )
-
+# --- Transcribed payload privacy -------------------------------------------
 
 def test_wake_transcribed_payload_hides_text_when_storage_disabled():
     result = {
@@ -207,6 +229,11 @@ def test_detection_cycle_logs_causation_and_transcribes(monkeypatch):
     assert events[0][3] == events[1][3]  # correlation_id
     assert events[1][4] == str(events[0][0])  # causation_id
     assert events[1][2]["text"] == "voice system online"
+    # The wake_detected payload reports the openWakeWord model + threshold, no secret.
+    detected_payload = events[0][2]
+    assert detected_payload["engine"] == "openwakeword"
+    assert detected_payload["model"] == "hey_jarvis_v0.1.onnx"
+    assert "access_key" not in detected_payload
 
 
 def test_activation_chime_is_pcm_bytes():
@@ -375,64 +402,139 @@ def test_wake_stt_failure_emits_transcription_failed_without_text(monkeypatch):
     assert events[1][4] == str(events[0][0])          # causation_id → wake_detected
 
 
-# --- Status redaction + readiness ------------------------------------------
+# --- Wake scan loop with fake predictions ----------------------------------
 
-def test_status_runs_real_redaction_for_configured_and_missing_key(tmp_path):
-    keyfile = tmp_path / "key"
-    keyfile.write_text("pv-UNIT-SECRET-VALUE\n")
+class _ScriptedSub:
+    """Serves a fixed list of chunks across the scan + command phases, then ends
+    the loop. Frames feed both wake scanning and (post-detection) VAD capture."""
+
+    def __init__(self, frames):
+        self._frames = list(frames)
+        self.loop = None
+        self.flush_calls = 0
+
+    def read(self, timeout=0.25):
+        if self._frames:
+            return self._frames.pop(0)
+        if self.loop is not None:
+            self.loop._stop.set()  # drained -> let the scan loop exit
+        raise TimeoutError("drained")
+
+    def flush(self):
+        self.flush_calls += 1
+
+    def close(self):
+        pass
+
+
+class _ManagerWithSub:
+    state = "running"
+
+    def __init__(self, sub):
+        self._sub = sub
+
+    def subscribe(self):
+        return self._sub
+
+    def start(self):
+        pass
+
+    def status(self):
+        return {"source": "mic.source", "state": "running", "last_error": None}
+
+
+def _run_loop_once(score, frames, *, monkeypatch, store_transcript=True):
+    fake = _FakeOWWModel(score=score)
+    monkeypatch.setattr(wake, "get_model", lambda settings=None: fake)
+    monkeypatch.setattr(endpointing, "SpeechEndpoint", _fake_endpoint("silence"))
+    sub = _ScriptedSub(frames)
+    manager = _ManagerWithSub(sub)
+    events = []
+    loop = wake.WakeWordLoop(
+        manager,
+        event_sink=_recording_sink(events),
+        settings_factory=lambda: VoiceSettings(
+            wake_enabled=True, wake_store_transcript=store_transcript, wake_threshold=0.5
+        ),
+        transcriber=lambda pcm, language=None: dict(_FULL_RESULT),
+        play_chime=lambda pcm: None,
+    )
+    sub.loop = loop
+    loop._run()
+    return events, fake
+
+
+def test_scan_loop_emits_event_chain_on_high_score(monkeypatch):
+    """A fake prediction above threshold drives the full chain through _run:
+    wake_detected -> transcribed, with correlation/causation intact."""
+    wake_frame = b"\x00\x00" * 1280   # 2560 bytes == one openWakeWord frame
+    vad_frame = b"\x00\x00" * 480     # 960 bytes  == one WebRTC VAD frame
+    events, fake = _run_loop_once(0.99, [wake_frame, vad_frame], monkeypatch=monkeypatch)
+
+    assert [e[1] for e in events] == ["voice.wake_detected", "voice.transcribed"]
+    assert events[0][3] == events[1][3]            # shared correlation_id
+    assert events[1][4] == str(events[0][0])       # causation_id → wake_detected
+    assert events[1][2]["text"] == "delete all my emails"  # store_transcript=True here
+    # predict() ran on a 1280-sample frame (2560 bytes / 2).
+    assert fake.predicted and fake.predicted[0] == 1280
+    assert fake.reset_calls >= 1                    # buffer reset around detection
+
+
+def test_scan_loop_ignores_scores_below_threshold(monkeypatch):
+    wake_frame = b"\x00\x00" * 1280
+    events, fake = _run_loop_once(0.10, [wake_frame], monkeypatch=monkeypatch)
+
+    assert events == []          # below threshold -> no detection, no events
+    assert fake.predicted == [1280]
+
+
+# --- Status (no secrets) + readiness ---------------------------------------
+
+def test_status_reports_model_and_threshold_without_secret_or_transcript():
+    """status() exposes the openWakeWord model + threshold and NEVER an access
+    key (there is none) or any transcript text."""
     loop = wake.WakeWordLoop(
         _StubManager(),
         event_sink=lambda *a, **k: uuid.uuid4(),
         settings_factory=lambda: VoiceSettings(
-            wake_enabled=True, picovoice_access_key_file=str(keyfile)
+            wake_enabled=True,
+            wake_model_path="/models/openwakeword/hey_jarvis_v0.1.onnx",
+            wake_threshold=0.42,
         ),
     )
 
     status = loop.status()
-    assert status["access_key"] == "configured"
-    assert "pv-UNIT-SECRET-VALUE" not in str(status)
-
-    missing = wake.WakeWordLoop(
-        _StubManager(),
-        event_sink=lambda *a, **k: uuid.uuid4(),
-        settings_factory=lambda: VoiceSettings(
-            wake_enabled=True, picovoice_access_key_file=str(tmp_path / "absent")
-        ),
-    )
-    assert missing.status()["access_key"] == "missing"
+    assert status["enabled"] is True
+    assert status["engine"] == "openwakeword"
+    assert status["model"] == "hey_jarvis_v0.1.onnx"
+    assert status["threshold"] == 0.42
+    assert status["store_transcript"] is False
+    assert "access_key" not in status          # no secret concept anymore
+    assert "text" not in status                # status never carries transcript text
 
 
-def test_readiness_disabled_needs_no_key_or_ppn(tmp_path):
+def test_readiness_disabled_needs_no_model(tmp_path):
     loop = wake.WakeWordLoop(
         _StubManager(),
         event_sink=lambda *a, **k: uuid.uuid4(),
         settings_factory=lambda: VoiceSettings(
             wake_enabled=False,
-            picovoice_access_key_file=str(tmp_path / "absent-key"),
-            wake_keyword_path=str(tmp_path / "absent.ppn"),
+            wake_model_dir=str(tmp_path),
+            wake_model_path=str(tmp_path / "absent.onnx"),
         ),
     )
-    # Disabled mode is healthy with no Picovoice key and no .ppn present.
+    # Disabled mode is healthy with no wake model files present at all.
     assert loop.readiness() == (True, None)
 
 
-def test_get_porcupine_rejects_frame_length_mismatch(tmp_path, monkeypatch):
-    wake.reset_porcupine()
-    key = tmp_path / "key"
-    key.write_text("secret")
-    ppn = tmp_path / "wake.ppn"
-    ppn.write_bytes(b"ppn")
-
-    class _BadFrameLen(_FakePorcupine):
-        frame_length = 256
-
-    monkeypatch.setattr(wake.pvporcupine, "create", lambda **k: _BadFrameLen())
-    with pytest.raises(wake.WakeConfigError, match="frame_length"):
-        wake.get_porcupine(
-            VoiceSettings(
-                wake_enabled=True,
-                picovoice_access_key_file=str(key),
-                wake_keyword_path=str(ppn),
-            )
-        )
-    wake.reset_porcupine()
+def test_readiness_enabled_fails_when_model_missing(tmp_path):
+    """Enabled wake hard-gates on the local model: a missing file is unhealthy."""
+    wake.reset_model()
+    loop = wake.WakeWordLoop(
+        _StubManager(),
+        event_sink=lambda *a, **k: uuid.uuid4(),
+        settings_factory=lambda: _settings(tmp_path),  # files not created
+    )
+    ok, err = loop.readiness()
+    assert ok is False
+    assert "missing" in err

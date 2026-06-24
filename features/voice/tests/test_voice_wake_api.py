@@ -10,31 +10,34 @@ from features.voice.config import VoiceSettings
 client = TestClient(service.app)
 
 
-def test_wake_status_runs_real_status_and_redacts_key(tmp_path, monkeypatch):
-    """GET /wake/status exercises the REAL loop.status() — not a mock of it —
-    and the raw access key value never appears in the response (only the
-    "configured"/"missing" state), nor is any transcript text exposed."""
-    keyfile = tmp_path / "picovoice_access_key"
-    keyfile.write_text("pv-SUPER-SECRET-KEY-VALUE\n")
+def test_wake_status_runs_real_status_reports_model_no_secret(monkeypatch):
+    """GET /wake/status exercises the REAL loop.status() — not a mock of it — and
+    reports the openWakeWord engine/model/threshold with no secret (there is none)
+    and no transcript text."""
     monkeypatch.setattr(
         service,
         "get_voice_settings",
-        lambda: VoiceSettings(wake_enabled=False, picovoice_access_key_file=str(keyfile)),
+        lambda: VoiceSettings(
+            wake_enabled=False,
+            wake_model_path="/models/openwakeword/hey_jarvis_v0.1.onnx",
+            wake_threshold=0.5,
+        ),
     )
 
     resp = client.get("/wake/status")
 
     assert resp.status_code == 200
     body = resp.json()
-    # State is reported, the secret itself is not.
-    assert body["access_key"] == "configured"
     assert body["enabled"] is False
     assert body["state"] == "stopped"
+    assert body["engine"] == "openwakeword"
+    assert body["model"] == "hey_jarvis_v0.1.onnx"
+    assert body["threshold"] == 0.5
     assert body["store_transcript"] is False
-    raw = resp.text
-    assert "pv-SUPER-SECRET-KEY-VALUE" not in raw
-    # No transcript text field is ever surfaced by status.
+    # No Picovoice/access-key concept anymore, and never any transcript text.
+    assert "access_key" not in body
     assert "text" not in body
+    assert "picovoice" not in resp.text.lower()
 
 
 def test_wake_start_disabled_returns_503(monkeypatch):
@@ -73,7 +76,7 @@ def test_wake_start_stop_enabled(monkeypatch):
             calls.append(("stop", trigger))
 
         def status(self):
-            return {"enabled": True, "state": "running", "access_key": "configured"}
+            return {"enabled": True, "state": "running", "engine": "openwakeword"}
 
     monkeypatch.setattr(service, "get_voice_settings", lambda: VoiceSettings(wake_enabled=True))
     monkeypatch.setattr(service, "_wake_loop", _Loop())

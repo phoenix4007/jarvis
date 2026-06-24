@@ -2,12 +2,10 @@
 .env.*
 !.env.example
 data/
-# Ignore ALL real secret material under secrets/ (Picovoice key, .ppn keyword
-# files, the porcupine/ subdir) — track only the empty placeholder so a fresh
-# clone can `compose up` in disabled mode. The old `secrets/` + `!secrets/`
-# pair re-included the whole dir and left real keys trackable.
-secrets/*
-!secrets/picovoice_access_key.placeholder
+# Never track real secret material (future API keys, OAuth creds, tokens). The
+# wake word no longer needs any secret — openWakeWord runs locally with a baked
+# model — so nothing under secrets/ is tracked.
+secrets/
 .credentials/
 *.log
 __pycache__/

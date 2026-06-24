@@ -1,4 +1,4 @@
-"""Porcupine wake loop: keyword -> chime -> endpointed command -> STT."""
+"""openWakeWord wake loop: detection -> chime -> endpointed command -> STT."""
 
 from __future__ import annotations
 
@@ -12,95 +12,95 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import Callable, Optional
 
-import pvporcupine
+import numpy as np
+import openwakeword.model as oww_model
 
 from features.voice import capture, endpointing, playback, stt
 from features.voice.config import VoiceSettings, get_voice_settings
 from features.voice.recording import SAMPLE_RATE, SAMPLE_WIDTH
 
-PORCUPINE_FRAME_LENGTH = 512  # Porcupine's fixed samples-per-process value
-PORCUPINE_FRAME_BYTES = PORCUPINE_FRAME_LENGTH * SAMPLE_WIDTH
-# Built once: unpacking a 1024-byte frame into 512 int16 every 32 ms is hot.
-_PORCUPINE_UNPACK = struct.Struct("<" + "h" * PORCUPINE_FRAME_LENGTH)
+# openWakeWord consumes 16 kHz mono s16le audio in 80 ms (1280-sample) chunks —
+# its canonical step. The capture stream is re-framed to exactly this size.
+WAKE_FRAME_SAMPLES = 1280
+WAKE_FRAME_BYTES = WAKE_FRAME_SAMPLES * SAMPLE_WIDTH
+# Feature models shared by every openWakeWord model, baked alongside the wake model.
+MELSPEC_MODEL = "melspectrogram.onnx"
+EMBEDDING_MODEL = "embedding_model.onnx"
 
 
 class WakeConfigError(RuntimeError):
-    """Wake-word configuration or engine initialization failed."""
+    """Wake-word configuration or model load failed."""
 
 
-_porcupine = None
-_porcupine_lock = threading.Lock()
+_model = None
+_model_lock = threading.Lock()
 
 
-def read_access_key(settings: Optional[VoiceSettings] = None) -> str:
-    settings = settings or get_voice_settings()
-    try:
-        with open(settings.picovoice_access_key_file, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    except FileNotFoundError:
-        return ""
-
-
-def access_key_state(settings: Optional[VoiceSettings] = None) -> str:
-    return "configured" if read_access_key(settings) else "missing"
+def _feature_model_paths(settings: VoiceSettings) -> tuple[str, str]:
+    return (
+        os.path.join(settings.wake_model_dir, MELSPEC_MODEL),
+        os.path.join(settings.wake_model_dir, EMBEDDING_MODEL),
+    )
 
 
 def validate_wake_files(settings: Optional[VoiceSettings] = None) -> None:
+    """Confirm every local model the wake loop needs is present (no download)."""
     settings = settings or get_voice_settings()
-    if not read_access_key(settings):
-        raise WakeConfigError("Picovoice access key is missing or empty")
-    if not os.path.isfile(settings.wake_keyword_path):
-        raise WakeConfigError(f"wake keyword file is missing: {settings.wake_keyword_path}")
+    if not os.path.isfile(settings.wake_model_path):
+        raise WakeConfigError(f"wake model file is missing: {settings.wake_model_path}")
+    mel, emb = _feature_model_paths(settings)
+    if not os.path.isfile(mel):
+        raise WakeConfigError(f"openWakeWord melspectrogram model is missing: {mel}")
+    if not os.path.isfile(emb):
+        raise WakeConfigError(f"openWakeWord embedding model is missing: {emb}")
 
 
-def get_porcupine(settings: Optional[VoiceSettings] = None):
-    """Load Porcupine once. Creation can validate the AccessKey over the network."""
-    global _porcupine
+def get_model(settings: Optional[VoiceSettings] = None):
+    """Load the openWakeWord model once and cache it.
+
+    Loads from explicit local paths on the configured backend (ONNX by default,
+    on CPU via onnxruntime so it never contends with faster-whisper for the GPU).
+    Fully offline — no first-request download.
+    """
+    global _model
     settings = settings or get_voice_settings()
-    if _porcupine is not None:
-        return _porcupine
-    with _porcupine_lock:
-        if _porcupine is not None:
-            return _porcupine
+    if _model is not None:
+        return _model
+    with _model_lock:
+        if _model is not None:
+            return _model
         validate_wake_files(settings)
+        mel, emb = _feature_model_paths(settings)
         try:
-            engine = pvporcupine.create(
-                access_key=read_access_key(settings),
-                keyword_paths=[settings.wake_keyword_path],
-                sensitivities=[settings.wake_sensitivity],
-                device=settings.wake_device,
+            engine = oww_model.Model(
+                wakeword_models=[settings.wake_model_path],
+                melspec_model_path=mel,
+                embedding_model_path=emb,
+                inference_framework=settings.wake_inference_framework,
             )
         except Exception as exc:
             raise WakeConfigError(str(exc)) from exc
-        # The capture/unpack pipeline assumes Porcupine's 16 kHz / 512-sample
-        # frame contract; reject any engine that disagrees instead of silently
-        # feeding it wrong-sized frames at runtime.
-        mismatch = None
-        if engine.sample_rate != SAMPLE_RATE:
-            mismatch = f"sample_rate {engine.sample_rate} != required {SAMPLE_RATE}"
-        elif getattr(engine, "frame_length", PORCUPINE_FRAME_LENGTH) != PORCUPINE_FRAME_LENGTH:
-            mismatch = f"frame_length {engine.frame_length} != required {PORCUPINE_FRAME_LENGTH}"
-        if mismatch:
-            try:
-                engine.delete()
-            finally:
-                pass
-            raise WakeConfigError(f"Porcupine {mismatch}")
-        _porcupine = engine
-        return _porcupine
+        # The loop reads the score under the configured key every frame; if the
+        # loaded model doesn't expose it, fail fast instead of never triggering.
+        if settings.wake_model_key not in engine.models:
+            loaded = ", ".join(engine.models) or "none"
+            raise WakeConfigError(
+                f"wake model key {settings.wake_model_key!r} not found "
+                f"(loaded models: {loaded})"
+            )
+        _model = engine
+        return _model
 
 
-def reset_porcupine() -> None:
-    global _porcupine
-    with _porcupine_lock:
-        if _porcupine is not None:
-            _porcupine.delete()
-            _porcupine = None
+def reset_model() -> None:
+    global _model
+    with _model_lock:
+        _model = None
 
 
 def engine_version() -> str:
     try:
-        return version("pvporcupine")
+        return version("openwakeword")
     except PackageNotFoundError:
         return "unknown"
 
@@ -154,11 +154,18 @@ class WakeWordLoop:
         self._thread: Optional[threading.Thread] = None
         self._status = WakeLoopStatus()
 
+    def _lifecycle_payload(self, settings: VoiceSettings, trigger: str) -> dict:
+        return {
+            "trigger": trigger,
+            "model": os.path.basename(settings.wake_model_path),
+            "threshold": settings.wake_threshold,
+        }
+
     def start(self, *, trigger: str = "api") -> None:
         settings = self.settings_factory()
         if not settings.wake_enabled:
             raise WakeConfigError("wake word is disabled (VOICE_WAKE_ENABLED=false)")
-        get_porcupine(settings)
+        get_model(settings)
         with self._lock:
             if self._status.state == "running":
                 return
@@ -170,14 +177,7 @@ class WakeWordLoop:
             self._thread = threading.Thread(target=self._run, name="jarvis-wake-loop", daemon=True)
             self._thread.start()
         self.event_sink(
-            "voice.wake_started",
-            {
-                "trigger": trigger,
-                "keyword": os.path.basename(settings.wake_keyword_path),
-                "sensitivity": settings.wake_sensitivity,
-            },
-            None,
-            None,
+            "voice.wake_started", self._lifecycle_payload(settings, trigger), None, None
         )
 
     def stop(self, *, trigger: str = "api") -> None:
@@ -193,14 +193,7 @@ class WakeWordLoop:
             self._status.state = "stopped"
             self._thread = None
         self.event_sink(
-            "voice.wake_stopped",
-            {
-                "trigger": trigger,
-                "keyword": os.path.basename(settings.wake_keyword_path),
-                "sensitivity": settings.wake_sensitivity,
-            },
-            None,
-            None,
+            "voice.wake_stopped", self._lifecycle_payload(settings, trigger), None, None
         )
 
     def status(self) -> dict:
@@ -221,12 +214,13 @@ class WakeWordLoop:
             "detections": detections,
             "last_detection_at": last_detection,
             "last_error": last_error,
-            "keyword": os.path.basename(settings.wake_keyword_path),
-            "sensitivity": settings.wake_sensitivity,
+            "model": os.path.basename(settings.wake_model_path),
+            "threshold": settings.wake_threshold,
+            "engine": "openwakeword",
             "engine_version": engine_version(),
+            "inference_framework": settings.wake_inference_framework,
             "store_transcript": settings.wake_store_transcript,
             "capture": self.manager.status(),
-            "access_key": access_key_state(settings),
         }
 
     def readiness(self) -> tuple[bool, Optional[str]]:
@@ -240,22 +234,26 @@ class WakeWordLoop:
                 return False, self._status.last_error or "wake loop failed"
         try:
             validate_wake_files(settings)
-            get_porcupine(settings)
+            get_model(settings)
         except Exception as exc:
             return False, str(exc)
         return True, None
 
     def _run(self) -> None:
         sub = self.manager.subscribe()
-        # start() already created + validated the engine; fetch the cached
-        # instance once rather than rebuilding settings on every frame.
+        settings = self.settings_factory()
+        # start() already created + validated the model; fetch the cached instance
+        # once rather than rebuilding settings on every frame.
         try:
-            porcupine = get_porcupine(self.settings_factory())
+            model = get_model(settings)
         except Exception as exc:
             self._fail(str(exc))
             sub.close()
             return
-        assembler = capture.FrameAssembler(PORCUPINE_FRAME_BYTES)
+        key = settings.wake_model_key
+        threshold = settings.wake_threshold
+        model.reset()  # discard any features buffered by a previous run
+        assembler = capture.FrameAssembler(WAKE_FRAME_BYTES)
         try:
             while not self._stop.is_set():
                 try:
@@ -267,18 +265,22 @@ class WakeWordLoop:
                     continue
                 if not chunk:
                     assembler.reset()
+                    model.reset()  # capture gap -> drop the now-discontinuous buffer
                     continue
                 for frame in assembler.push(chunk):
                     if self._stop.is_set():
                         return
+                    samples = np.frombuffer(frame, dtype=np.int16)
                     try:
-                        detected = porcupine.process(_PORCUPINE_UNPACK.unpack(frame)) >= 0
+                        score = model.predict(samples).get(key, 0.0)
                     except Exception as exc:
                         self._fail(str(exc))
                         return
-                    if detected:
+                    if score >= threshold:
                         assembler.reset()
+                        model.reset()  # avoid re-triggering on the same activation
                         self._handle_detection(sub)
+                        model.reset()  # resume scanning without the command in the buffer
         finally:
             sub.close()
 
@@ -299,9 +301,10 @@ class WakeWordLoop:
         wake_event_id = self.event_sink(
             "voice.wake_detected",
             {
-                "keyword": os.path.basename(settings.wake_keyword_path),
-                "sensitivity": settings.wake_sensitivity,
+                "model": os.path.basename(settings.wake_model_path),
+                "threshold": settings.wake_threshold,
                 "capture_source": self.manager.status().get("source"),
+                "engine": "openwakeword",
                 "engine_version": engine_version(),
                 "chime": chime_ok,
             },

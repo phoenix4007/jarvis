@@ -46,6 +46,20 @@ ENV VOICE_STT_MODEL=${VOICE_STT_MODEL} \
 RUN python -c "from faster_whisper import download_model; \
 download_model('${VOICE_STT_MODEL}', output_dir='${VOICE_STT_MODEL_DIR}/${VOICE_STT_MODEL}')"
 
+# Bake the openWakeWord wake model ("hey jarvis") + the shared melspectrogram/
+# embedding feature models into the image. download_models pulls the named wake
+# model plus the feature models it needs from GitHub releases; network is used
+# HERE (build) only — the wake loop then loads these ONNX files locally with no
+# first-request download. We use the ONNX backend, so drop the .tflite copies.
+ARG VOICE_WAKE_MODEL=hey_jarvis
+ENV VOICE_WAKE_MODEL_DIR=/models/openwakeword
+RUN mkdir -p "${VOICE_WAKE_MODEL_DIR}" \
+    && python -c "import openwakeword.utils as u; u.download_models(['${VOICE_WAKE_MODEL}'], '${VOICE_WAKE_MODEL_DIR}')" \
+    && rm -f "${VOICE_WAKE_MODEL_DIR}"/*.tflite \
+    && test -f "${VOICE_WAKE_MODEL_DIR}/hey_jarvis_v0.1.onnx" \
+    && test -f "${VOICE_WAKE_MODEL_DIR}/melspectrogram.onnx" \
+    && test -f "${VOICE_WAKE_MODEL_DIR}/embedding_model.onnx"
+
 # From here the runtime is fully offline — no first-request Hugging Face fetch.
 ENV HF_HUB_OFFLINE=1
 

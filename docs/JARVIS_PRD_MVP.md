@@ -77,7 +77,7 @@ Docker runs natively on Ubuntu (engine + compose, no Desktop VM). Everything con
 - `jarvis-redis` (inter-container messaging / task queue)
 - `playwright` (browser + scraping)
 - `mt5` (MetaTrader5 under Wine + VNC, e.g. `gmag11/MetaTrader5-Docker`; auto-updates like native). `jarvis-core` connects via the `mt5linux` RPyC bridge over host/port.
-- `voice` (Porcupine + Whisper + Piper) — containerized with **audio passthrough**: pass `/dev/snd` + the PulseAudio/PipeWire socket. This passthrough is the one finicky bit; if it fights you, run `voice` on the host temporarily and containerize once stable.
+- `voice` (openWakeWord + Whisper + Piper) — containerized with **audio passthrough**: pass `/dev/snd` + the PulseAudio/PipeWire socket. This passthrough is the one finicky bit; if it fights you, run `voice` on the host temporarily and containerize once stable.
 
 **Health checks — production standard, not "not crash-looping."** Every service defines a real Docker `healthcheck` (with `interval`, `timeout`, `retries`, `start_period`) that proves *readiness to serve*, not just that the process is alive:
 - `jarvis-postgres`: `pg_isready`, plus the `vector` extension confirmed present on init.
@@ -166,7 +166,7 @@ Trading lives entirely under `features/trading/`. Its risk governor is a pure su
 
 ### Week 1 — Foundation: "First Words"
 JARVIS hears you, responds with personality, remembers you.
-- **Voice:** Porcupine wake word → Whisper (local STT) → core → Piper TTS (local). Wake-to-speech <4s, CPU-only.
+- **Voice:** openWakeWord wake word (local, on-device) → Whisper (local STT) → core → Piper TTS (local). Wake-to-speech <4s.
 - **Memory:** append-only event log (canonical) + structured state + semantic vectors, all in one Postgres (pgvector); daily volume backup. End-of-session fact extraction. Recalls prior sessions unprompted, never fabricates, never deletes.
 - **Personality:** companion with character — direct, dry, loyal, adaptive, memory-aware. No "Certainly!/Great!". Consistent across long sessions.
 - **Exit:** voice reliable 3 days, memory survives 5 restarts, zero crashes.
@@ -228,7 +228,7 @@ None of this is started until the MVP runs stably for two weeks.
 | 1 | `docker-compose` scaffold (core, web, postgres+pgvector, redis) with **real healthchecks**, `.env`, Postgres schema (event log first), LLM router skeleton, **Git repo + GitHub remote + auto-commit helper** | `docker compose ps` shows all services **healthy**; router dispatches a stub call; a test skill auto-commits + pushes |
 | 2 | Piper TTS + voice model | JARVIS speaks a test phrase |
 | 3 | Whisper STT + transcribe | your voice transcribed accurately |
-| 4 | Porcupine wake word → record → Whisper | "Hey JARVIS" → transcript |
+| 4 | openWakeWord wake word → record → Whisper | "Hey JARVIS" → transcript |
 | 5 | Router (Codex bulk path) → response → Piper | full voice loop end-to-end |
 | 6 | Memory tables + store/retrieve | "my name is Fahad" → restart → recalled |
 | 7 | Personality + memory at startup | boots with character, knows you |

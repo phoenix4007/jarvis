@@ -123,14 +123,15 @@ services:
       VOICE_STT_VAD_MIN_SILENCE_MS: ${VOICE_STT_VAD_MIN_SILENCE_MS:-500}
       VOICE_MAX_UPLOAD_MB: ${VOICE_MAX_UPLOAD_MB:-25}
       VOICE_MAX_RECORD_SECONDS: ${VOICE_MAX_RECORD_SECONDS:-30}
-      # Wake word is private by default; Fahad opts in from .env.
+      # Wake word (openWakeWord, local/offline) is private by default; Fahad opts
+      # in from .env. The model is baked into the image — no key, no host mount.
       VOICE_WAKE_ENABLED: ${VOICE_WAKE_ENABLED:-false}
       VOICE_WAKE_AUTOSTART: ${VOICE_WAKE_AUTOSTART:-true}
       VOICE_WAKE_STORE_TRANSCRIPT: ${VOICE_WAKE_STORE_TRANSCRIPT:-false}
-      VOICE_PICOVOICE_ACCESS_KEY_FILE: /run/secrets/picovoice_access_key
-      VOICE_WAKE_KEYWORD_PATH: /run/porcupine/hey_jarvis_linux.ppn
-      VOICE_WAKE_SENSITIVITY: ${VOICE_WAKE_SENSITIVITY:-0.65}
-      VOICE_WAKE_DEVICE: ${VOICE_WAKE_DEVICE:-cpu}
+      VOICE_WAKE_MODEL_DIR: /models/openwakeword
+      VOICE_WAKE_MODEL_PATH: ${VOICE_WAKE_MODEL_PATH:-/models/openwakeword/hey_jarvis_v0.1.onnx}
+      VOICE_WAKE_THRESHOLD: ${VOICE_WAKE_THRESHOLD:-0.5}
+      VOICE_WAKE_INFERENCE_FRAMEWORK: ${VOICE_WAKE_INFERENCE_FRAMEWORK:-onnx}
       VOICE_WAKE_VAD_AGGRESSIVENESS: ${VOICE_WAKE_VAD_AGGRESSIVENESS:-2}
       VOICE_WAKE_ENDPOINT_SILENCE_MS: ${VOICE_WAKE_ENDPOINT_SILENCE_MS:-800}
       VOICE_WAKE_NO_SPEECH_TIMEOUT_SECONDS: ${VOICE_WAKE_NO_SPEECH_TIMEOUT_SECONDS:-5}
@@ -148,11 +149,6 @@ services:
       # PulseAudio requires the auth cookie in addition to the socket.
       - ${VOICE_PULSE_SOCKET:-/run/user/1000/pulse/native}:/run/pulse/native
       - ${VOICE_PULSE_COOKIE:-/home/ahad/.config/pulse/cookie}:/root/.config/pulse/cookie:ro
-      # Mount the directory so Docker never silently turns a missing keyword file
-      # into a directory; readiness checks the .ppn path with is_file().
-      - ${VOICE_WAKE_KEYWORD_HOST_DIR:-./secrets/porcupine}:/run/porcupine:ro
-    secrets:
-      - picovoice_access_key
     ports:
       # Localhost-only control surface; Docker-network service DNS still works.
       - "127.0.0.1:8200:8200"
@@ -183,7 +179,3 @@ services:
 
 volumes:
   jarvis-postgres-data:
-
-secrets:
-  picovoice_access_key:
-    file: ${VOICE_PICOVOICE_SECRET_SOURCE:-./secrets/picovoice_access_key.placeholder}
