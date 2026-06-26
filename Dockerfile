@@ -20,4 +20,5 @@ RUN uv sync --frozen --no-install-project
 # Application source.
 COPY . .
 
-CMD ["python", "-m", "core.heartbeat"]
+# Default to the core API (jarvis-core); jarvis-web overrides command in compose.
+CMD ["uvicorn", "core.api:app", "--host", "0.0.0.0", "--port", "8100"]

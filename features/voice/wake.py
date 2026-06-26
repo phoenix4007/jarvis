@@ -121,6 +121,9 @@ def activation_chime(
 
 
 EventSink = Callable[[str, dict, Optional[str], Optional[str]], uuid.UUID]
+# Hands a finished wake transcript to the core turn handler:
+# (text, source, correlation_id, causation_id).
+TurnTrigger = Callable[[str, str, Optional[str], Optional[str]], None]
 
 
 @dataclass
@@ -143,12 +146,16 @@ class WakeWordLoop:
         settings_factory: Callable[[], VoiceSettings] = get_voice_settings,
         transcriber: Callable[[bytes, Optional[str]], dict] = stt.transcribe_pcm,
         play_chime: Callable[[bytes], None] = playback.play_pcm,
+        turn_trigger: Optional[TurnTrigger] = None,
     ):
         self.manager = manager
         self.event_sink = event_sink
         self.settings_factory = settings_factory
         self.transcriber = transcriber
         self.play_chime = play_chime
+        # Injected so wake.py stays DB-free and HTTP-free; the service wires this
+        # to a POST to jarvis-core /voice/turn. Default no-op = transcribe only.
+        self.turn_trigger = turn_trigger or (lambda *a, **k: None)
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -373,7 +380,23 @@ class WakeWordLoop:
             )
             return
         payload = _wake_transcribed_payload(result, endpoint_reason, settings.wake_store_transcript)
-        self.event_sink("voice.transcribed", payload, correlation_id, str(wake_event_id))
+        transcribed_id = self.event_sink(
+            "voice.transcribed", payload, correlation_id, str(wake_event_id)
+        )
+        # The live turn uses the real text even when the event is redacted
+        # (store_transcript=false) — privacy constrains the log, not the response.
+        self._maybe_trigger_turn(result.get("text", ""), correlation_id, transcribed_id)
+
+    def _maybe_trigger_turn(
+        self, text: str, correlation_id: str, causation_id: uuid.UUID
+    ) -> None:
+        if not text or not text.strip():
+            return  # silence -> empty transcript -> nothing to answer
+        try:
+            self.turn_trigger(text, "wake", correlation_id, str(causation_id))
+        except Exception:
+            # Best-effort hand-off: a core/turn failure must never kill the loop.
+            pass
 
     def _wake_failed(
         self, reason: str, error: Optional[str], correlation_id: str, wake_event_id: Optional[uuid.UUID]

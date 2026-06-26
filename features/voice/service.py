@@ -25,6 +25,7 @@ import os
 import tempfile
 from typing import Any, Optional
 
+import httpx
 from fastapi import FastAPI, File, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
@@ -52,11 +53,44 @@ def _event_sink(
     )
 
 
+def _post_core_turn(
+    text: str, source: str, correlation_id: Optional[str], causation_id: Optional[str]
+) -> None:
+    """Hand a transcript to jarvis-core for the spoken turn. Best-effort.
+
+    A core outage must never break the always-on wake loop, so transport errors
+    are swallowed (and logged) — core owns the turn events from here.
+    """
+    settings = get_voice_settings()
+    try:
+        httpx.post(
+            f"{settings.core_service_url}/voice/turn",
+            json={
+                "text": text,
+                "source": source,
+                "correlation_id": correlation_id,
+                "causation_id": causation_id,
+            },
+            timeout=settings.turn_timeout,
+        )
+    except Exception as exc:
+        print(f"jarvis-voice: core turn hand-off failed: {exc}", flush=True)
+
+
+def _wake_turn_trigger(
+    text: str, source: str, correlation_id: Optional[str], causation_id: Optional[str]
+) -> None:
+    if not get_voice_settings().turn_enabled:
+        return
+    _post_core_turn(text, source, correlation_id, causation_id)
+
+
 _capture_manager = capture.AudioCaptureManager()
 _wake_loop = wake.WakeWordLoop(
     _capture_manager,
     event_sink=_event_sink,
     settings_factory=lambda: get_voice_settings(),
+    turn_trigger=_wake_turn_trigger,
 )
 
 
@@ -86,6 +120,7 @@ _settings = get_voice_settings()
 class SpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=_settings.max_text_chars)
     correlation_id: Optional[str] = None
+    causation_id: Optional[str] = None
 
     @field_validator("text")
     @classmethod
@@ -214,6 +249,7 @@ def speak(req: SpeakRequest, response: Response) -> dict:
                 "error": str(exc),
             },
             correlation_id=req.correlation_id,
+            causation_id=req.causation_id,
         )
         response.status_code = 500
         return {"status": "failed", "error": str(exc)}
@@ -230,6 +266,7 @@ def speak(req: SpeakRequest, response: Response) -> dict:
             "duration_s": result.duration_s,
         },
         correlation_id=req.correlation_id,
+        causation_id=req.causation_id,
     )
     return {
         "status": "spoken",
@@ -366,12 +403,16 @@ def listen(req: ListenRequest, response: Response) -> dict:
         response.status_code = 500
         return {"status": "failed", "error": str(exc)}
 
-    append_event(
+    transcribed_id = append_event(
         "voice.transcribed",
         actor=ACTOR,
         payload={**_transcribed_payload("listen", result), "capture_source": rec.source},
         correlation_id=req.correlation_id,
     )
+    # /listen only drives a spoken turn when explicitly enabled (default off);
+    # the wake path is the default spoken loop. /transcribe never triggers a turn.
+    if settings.listen_turn_enabled and result["text"].strip():
+        _post_core_turn(result["text"], "listen", req.correlation_id, str(transcribed_id))
     return {"status": "transcribed", "source": "listen", "capture_source": rec.source, **result}
 
 

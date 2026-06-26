@@ -1,0 +1,46 @@
+# jarvis-llm — the internal LLM runtime sidecar. Owns the CLI runtimes (Codex +
+# Claude Code) and their auth homes; exposes /health, /ready, /complete to
+# jarvis-core on the Docker network only (never host-published). Same uv/Python
+# 3.12 style as the rest of the repo; runs as the non-root `jarvis` user.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    PATH="/app/.venv/bin:$PATH" \
+    HOME=/home/jarvis \
+    CODEX_HOME=/home/jarvis/.codex
+
+WORKDIR /app
+
+# Node (for the Codex + Claude Code CLIs), git (codex shells it), CA certs.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# The CLI runtimes the sidecar owns. The default runtime is `stub`, which needs
+# none of this — these only matter once you opt into codex_cli/claude_cli and log
+# in (see .env.example). Subscription login is interactive and done later:
+#   docker compose run --rm -it jarvis-llm codex login --device-auth
+#   docker compose run --rm -it jarvis-llm claude auth login --claudeai
+RUN npm install -g @anthropic-ai/claude-code @openai/codex \
+    && npm cache clean --force
+
+# Dependencies first (cached layer), from the committed lockfile. The sidecar
+# needs only the main deps (fastapi/uvicorn/httpx); no voice group.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project
+
+# Application source.
+COPY . .
+
+# Non-root jarvis user owns /app + its HOME. The Codex/Claude auth homes are
+# named volumes mounted over these dirs; initialising them here (owned by jarvis)
+# makes the volumes writable by the runtime user.
+RUN useradd --create-home --uid 1000 jarvis \
+    && mkdir -p /home/jarvis/.codex /home/jarvis/.claude \
+    && chown -R jarvis:jarvis /app /home/jarvis
+USER jarvis
+
+CMD ["uvicorn", "core.llm.service:app", "--host", "0.0.0.0", "--port", "8300"]

@@ -42,7 +42,9 @@ services:
     image: jarvis-app:latest
     container_name: jarvis-core
     restart: unless-stopped
-    command: ["python", "-m", "core.heartbeat"]
+    # Serves the orchestration API (POST /voice/turn) on the Docker network.
+    # Not host-published — jarvis-voice reaches it at http://jarvis-core:8100.
+    command: ["uvicorn", "core.api:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-jarvis}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
@@ -50,14 +52,75 @@ services:
       POSTGRES_HOST: jarvis-postgres
       REDIS_HOST: jarvis-redis
       JARVIS_GIT_PUSH_ENABLED: ${JARVIS_GIT_PUSH_ENABLED:-false}
+      # LLM runtime boundary: core calls the jarvis-llm sidecar; runtime is the
+      # label core stamps on conversation.received (keep in sync with the sidecar).
+      LLM_SERVICE_URL: ${LLM_SERVICE_URL:-http://jarvis-llm:8300}
+      LLM_RUNTIME: ${LLM_RUNTIME:-stub}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-256}
+      LLM_CLIENT_TIMEOUT: ${LLM_CLIENT_TIMEOUT:-90}
+      # Conversation turn: voice URL (core calls /speak) + privacy defaults.
+      VOICE_SERVICE_URL: ${VOICE_SERVICE_URL:-http://jarvis-voice:8200}
+      CONVERSATION_STORE_TEXT: ${CONVERSATION_STORE_TEXT:-false}
+      CONVERSATION_MAX_RESPONSE_CHARS: ${CONVERSATION_MAX_RESPONSE_CHARS:-320}
     depends_on:
       jarvis-postgres:
         condition: service_healthy
       jarvis-redis:
         condition: service_healthy
+      jarvis-llm:
+        condition: service_healthy
     healthcheck:
       # Ready = Postgres+Redis reachable, vector present, an event can append.
       test: ["CMD", "python", "-m", "core.readiness"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+  jarvis-llm:
+    # Internal LLM runtime sidecar — owns the Codex/Claude CLIs + their auth
+    # homes; default runtime is `stub` (deterministic, no external auth, healthy
+    # out of the box). NOT host-published: reachable only at http://jarvis-llm:8300.
+    build:
+      context: .
+      dockerfile: Dockerfile.llm
+    image: jarvis-llm:latest
+    container_name: jarvis-llm
+    restart: unless-stopped
+    environment:
+      HOME: /home/jarvis
+      CODEX_HOME: /home/jarvis/.codex
+      LLM_RUNTIME: ${LLM_RUNTIME:-stub}
+      LLM_REQUEST_TIMEOUT: ${LLM_REQUEST_TIMEOUT:-60}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-256}
+      # Codex CLI (codex_cli). Subscription mode is default; API-key mode keeps keys.
+      LLM_CODEX_MODEL: ${LLM_CODEX_MODEL:-}
+      LLM_CODEX_API_KEY_MODE: ${LLM_CODEX_API_KEY_MODE:-false}
+      # Claude Code CLI (claude_cli). Never uses --bare (would defeat Pro login).
+      LLM_CLAUDE_MODEL: ${LLM_CLAUDE_MODEL:-}
+      LLM_CLAUDE_API_KEY_MODE: ${LLM_CLAUDE_API_KEY_MODE:-false}
+      # OpenAI-compatible (openai_compatible) — optional, not default acceptance.
+      LLM_OPENAI_COMPAT_BASE_URL: ${LLM_OPENAI_COMPAT_BASE_URL:-}
+      LLM_OPENAI_COMPAT_MODEL: ${LLM_OPENAI_COMPAT_MODEL:-}
+      LLM_OPENAI_COMPAT_TOKEN: ${LLM_OPENAI_COMPAT_TOKEN:-}
+      LLM_OPENAI_COMPAT_TOKEN_FILE: ${LLM_OPENAI_COMPAT_TOKEN_FILE:-}
+      LLM_OPENAI_COMPAT_TOKEN_FIELD: ${LLM_OPENAI_COMPAT_TOKEN_FIELD:-max_completion_tokens}
+      LLM_OPENAI_COMPAT_MODEL_HEADER: ${LLM_OPENAI_COMPAT_MODEL_HEADER:-}
+    volumes:
+      # Auth homes for the CLI runtimes — named volumes, writable by the jarvis
+      # user, so a login survives container rebuilds. Empty until you log in.
+      - jarvis-codex-home:/home/jarvis/.codex
+      - jarvis-claude-home:/home/jarvis/.claude
+    extra_hosts:
+      # Only for an optional host-served openai_compatible backend.
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      # Healthy = /ready: the active runtime can serve (stub needs no auth).
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8300/ready', timeout=5).status==200 else 1)"
       interval: 10s
       timeout: 10s
       retries: 5
@@ -123,6 +186,12 @@ services:
       VOICE_STT_VAD_MIN_SILENCE_MS: ${VOICE_STT_VAD_MIN_SILENCE_MS:-500}
       VOICE_MAX_UPLOAD_MB: ${VOICE_MAX_UPLOAD_MB:-25}
       VOICE_MAX_RECORD_SECONDS: ${VOICE_MAX_RECORD_SECONDS:-30}
+      # Conversation turn (task 1.5): after a wake transcript, jarvis-voice calls
+      # jarvis-core to run the spoken turn. /listen only when explicitly enabled.
+      CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://jarvis-core:8100}
+      VOICE_TURN_ENABLED: ${VOICE_TURN_ENABLED:-true}
+      VOICE_LISTEN_TURN_ENABLED: ${VOICE_LISTEN_TURN_ENABLED:-false}
+      VOICE_TURN_TIMEOUT: ${VOICE_TURN_TIMEOUT:-120}
       # Wake word (openWakeWord, local/offline) is private by default; Fahad opts
       # in from .env. The model is baked into the image — no key, no host mount.
       VOICE_WAKE_ENABLED: ${VOICE_WAKE_ENABLED:-false}
@@ -155,6 +224,9 @@ services:
     depends_on:
       jarvis-postgres:
         condition: service_healthy
+      # Wait for the turn endpoint to be ready before the wake loop can hand off.
+      jarvis-core:
+        condition: service_healthy
     deploy:
       resources:
         reservations:
@@ -179,3 +251,6 @@ services:
 
 volumes:
   jarvis-postgres-data:
+  # CLI runtime auth homes — persist a Codex/Claude login across rebuilds.
+  jarvis-codex-home:
+  jarvis-claude-home:

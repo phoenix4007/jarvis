@@ -27,12 +27,26 @@ class VoiceFeature(Feature):
     def tools(self) -> dict[str, Callable]:
         return {"voice.speak_text": self.speak_text}
 
-    def speak_text(self, text: str, *, correlation_id: Optional[str] = None) -> dict:
-        """Speak ``text`` aloud via the jarvis-voice service. Returns its reply."""
+    def speak_text(
+        self,
+        text: str,
+        *,
+        correlation_id: Optional[str] = None,
+        causation_id: Optional[str] = None,
+    ) -> dict:
+        """Speak ``text`` aloud via the jarvis-voice service. Returns its reply.
+
+        ``causation_id`` links the spoken event back to ``conversation.responded``
+        so the turn's causation chain stays intact through to ``voice.spoken``.
+        """
         settings = get_voice_settings()
         resp = httpx.post(
             f"{settings.service_url}/speak",
-            json={"text": text, "correlation_id": correlation_id},
+            json={
+                "text": text,
+                "correlation_id": correlation_id,
+                "causation_id": causation_id,
+            },
             timeout=settings.request_timeout,
         )
         resp.raise_for_status()

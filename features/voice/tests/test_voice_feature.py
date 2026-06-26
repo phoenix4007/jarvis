@@ -51,11 +51,16 @@ def test_speak_text_posts_to_service(monkeypatch):
         return _FakeResponse(200, {"status": "spoken", "duration_s": 1.2})
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result = VoiceFeature().speak_text("hello", correlation_id="cid-1")
+    result = VoiceFeature().speak_text("hello", correlation_id="cid-1", causation_id="caus-1")
 
     assert result["status"] == "spoken"
     assert captured["url"].endswith("/speak")
-    assert captured["json"] == {"text": "hello", "correlation_id": "cid-1"}
+    # causation_id is part of the /speak contract now (task 1.5 turn chain).
+    assert captured["json"] == {
+        "text": "hello",
+        "correlation_id": "cid-1",
+        "causation_id": "caus-1",
+    }
 
 
 def test_health_ok_when_service_reachable(monkeypatch):

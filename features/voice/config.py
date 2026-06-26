@@ -103,6 +103,20 @@ class VoiceSettings:
         default_factory=lambda: _env_int("VOICE_MAX_RECORD_SECONDS", 30)
     )
 
+    # --- Conversation turn hand-off (task 1.5) -----------------------------
+    # After a wake transcript, jarvis-voice calls jarvis-core to run the spoken
+    # turn (text -> LLM -> /speak). The wake path is the default spoken loop;
+    # /listen only triggers a turn when explicitly enabled; /transcribe never does.
+    core_service_url: str = field(
+        default_factory=lambda: _env("CORE_SERVICE_URL", "http://jarvis-core:8100")
+    )
+    turn_enabled: bool = field(default_factory=lambda: _env_bool("VOICE_TURN_ENABLED", True))
+    listen_turn_enabled: bool = field(
+        default_factory=lambda: _env_bool("VOICE_LISTEN_TURN_ENABLED", False)
+    )
+    # Generous: a turn spans LLM completion + Piper synthesis/playback in core.
+    turn_timeout: float = field(default_factory=lambda: _env_float("VOICE_TURN_TIMEOUT", 120.0))
+
     # --- Wake word (openWakeWord) + endpointing ----------------------------
     # Continuous listening is opt-in; a fresh clone must never monitor a mic.
     # openWakeWord runs locally on its ONNX backend (no key, no cloud). The
