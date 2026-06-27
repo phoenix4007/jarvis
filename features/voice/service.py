@@ -53,17 +53,54 @@ def _event_sink(
     )
 
 
+def _log_response_failed(
+    error: str,
+    correlation_id: Optional[str],
+    causation_id: Optional[str],
+    *,
+    status_code: Optional[int] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
+    """Persist a ``voice.response_failed`` event for a dropped core hand-off.
+
+    Never raises: the always-on wake loop must survive even if logging the
+    failure itself fails (a concise diagnostic is printed instead). Only
+    non-secret metadata is recorded — never the transcript text or the response
+    body — so a dropped turn stays auditable without leaking content.
+    """
+    payload: dict[str, Any] = {"stage": "core_turn", "error": error}
+    if status_code is not None:
+        payload["status_code"] = status_code
+    if extra:
+        payload.update(extra)
+    try:
+        append_event(
+            "voice.response_failed",
+            actor=ACTOR,
+            payload=payload,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
+    except Exception as exc:  # logging must not crash the loop
+        print(f"jarvis-voice: failed to log voice.response_failed: {exc}", flush=True)
+
+
 def _post_core_turn(
     text: str, source: str, correlation_id: Optional[str], causation_id: Optional[str]
 ) -> None:
     """Hand a transcript to jarvis-core for the spoken turn. Best-effort.
 
-    A core outage must never break the always-on wake loop, so transport errors
-    are swallowed (and logged) — core owns the turn events from here.
+    A core outage must never break the always-on wake loop, so this never raises.
+    The hand-off succeeds only when core returns a successful HTTP status *and* a
+    JSON body whose ``status == "responded"``; on any other outcome (transport
+    error, non-2xx, unparseable/non-object body, or a body status that isn't
+    ``responded``) an immutable ``voice.response_failed`` event is appended so the
+    dropped turn is durably recorded. The original correlation/causation ids
+    (causation = the voice.transcribed event) are preserved on that event.
     """
     settings = get_voice_settings()
     try:
-        httpx.post(
+        resp = httpx.post(
             f"{settings.core_service_url}/voice/turn",
             json={
                 "text": text,
@@ -74,7 +111,60 @@ def _post_core_turn(
             timeout=settings.turn_timeout,
         )
     except Exception as exc:
-        print(f"jarvis-voice: core turn hand-off failed: {exc}", flush=True)
+        # Transport/request failure — core was never reached; no status code.
+        _log_response_failed(
+            f"core turn request failed: {exc}", correlation_id, causation_id
+        )
+        return
+
+    status_code = resp.status_code
+    if not resp.is_success:
+        _log_response_failed(
+            f"core turn returned HTTP {status_code}",
+            correlation_id,
+            causation_id,
+            status_code=status_code,
+        )
+        return
+
+    try:
+        body = resp.json()
+    except Exception as exc:
+        _log_response_failed(
+            f"core turn response was not valid JSON: {exc}",
+            correlation_id,
+            causation_id,
+            status_code=status_code,
+        )
+        return
+    if not isinstance(body, dict):
+        _log_response_failed(
+            "core turn response JSON was not an object",
+            correlation_id,
+            causation_id,
+            status_code=status_code,
+        )
+        return
+
+    body_status = body.get("status")
+    if body_status != "responded":
+        # Surface only core's non-secret status/stage/reason — never the body.
+        extra: dict[str, Any] = {}
+        if isinstance(body_status, str):
+            extra["response_status"] = body_status
+        for key in ("stage", "reason"):
+            value = body.get(key)
+            if isinstance(value, str):
+                extra[f"response_{key}"] = value
+        _log_response_failed(
+            f"core turn did not respond (status={body_status!r})",
+            correlation_id,
+            causation_id,
+            status_code=status_code,
+            extra=extra,
+        )
+        return
+    # Success: core owns conversation.received/responded + voice.spoken.
 
 
 def _wake_turn_trigger(

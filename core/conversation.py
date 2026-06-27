@@ -154,6 +154,13 @@ def handle_turn(
     ``complete_fn`` / ``speak_fn`` are injectable so tests can drive the chain
     without a live LLM sidecar or voice service.
     """
+    # Reject blank/whitespace at the boundary, before any immutable event, LLM
+    # call, or speech — there is nothing to answer. The stripped value is then
+    # used consistently for completion and event metadata/storage.
+    text = text.strip()
+    if not text:
+        return {"status": "ignored", "reason": "blank_text"}
+
     complete_fn = complete_fn or llm_client.complete
     speak_fn = speak_fn or _default_speak
     convo = get_conversation_settings()

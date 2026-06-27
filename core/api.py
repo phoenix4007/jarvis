@@ -18,7 +18,7 @@ from dataclasses import asdict
 from typing import Optional
 
 from fastapi import FastAPI, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from core import conversation
 from core.orchestrator import Orchestrator
@@ -45,7 +45,10 @@ app = FastAPI(title="JARVIS Core", lifespan=lifespan)
 
 
 class TurnRequest(BaseModel):
-    text: str = Field(..., min_length=1)
+    # ``text`` is required but blank/whitespace is not rejected here — the core
+    # turn boundary (conversation.handle_turn) strips it and returns an "ignored"
+    # result, so blank handling lives in exactly one place.
+    text: str
     source: str = "wake"
     correlation_id: Optional[str] = None
     causation_id: Optional[str] = None

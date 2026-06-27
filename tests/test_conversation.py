@@ -13,7 +13,9 @@ import pytest
 
 from core import conversation
 from core.event_log import query_events
+from core.llm.config import get_llm_settings
 from core.llm.models import CompletionResult
+from core.llm.runtimes import StubRuntime
 
 
 def _ok_completion(text="The time is noon."):
@@ -166,3 +168,95 @@ def test_speech_failure_records_stage_speech(db_available, monkeypatch):
     failed = query_events(event_type="conversation.response_failed", correlation_id=cid)[0]
     assert failed["payload"]["stage"] == "speech"
     assert str(failed["causation_id"]) == str(responded["id"])
+
+
+# --- Blank / whitespace rejection (before any immutable event) -------------
+
+def test_blank_text_is_ignored_before_any_event(db_available):
+    cid = str(uuid.uuid4())
+    seed = str(uuid.uuid4())
+
+    def boom_complete(*a, **k):
+        raise AssertionError("the LLM must not be called for blank text")
+
+    def boom_speak(*a, **k):
+        raise AssertionError("speech must not be called for blank text")
+
+    result = conversation.handle_turn(
+        "   \n\t  ", "wake", cid, seed, complete_fn=boom_complete, speak_fn=boom_speak
+    )
+    assert result == {"status": "ignored", "reason": "blank_text"}
+    # Nothing was appended for this turn — not received, not a failure event.
+    assert query_events(correlation_id=cid) == []
+
+
+def test_turn_trims_text_for_completion_and_metadata(db_available, monkeypatch):
+    monkeypatch.delenv("CONVERSATION_STORE_TEXT", raising=False)  # default: false
+    cid = str(uuid.uuid4())
+    seen = {}
+
+    def complete(prompt, **kwargs):
+        seen["prompt"] = prompt
+        return _ok_completion("ok")
+
+    speak = _SpeakRecorder()
+    result = conversation.handle_turn(
+        "   what time is it   ", "wake", cid, str(uuid.uuid4()),
+        complete_fn=complete, speak_fn=speak,
+    )
+    assert result["status"] == "responded"
+    # Both the LLM prompt and the event metadata see the stripped value.
+    assert seen["prompt"] == "what time is it"
+    received = query_events(event_type="conversation.received", correlation_id=cid)[0]
+    assert received["payload"]["text_chars"] == len("what time is it")
+
+
+def test_turn_stores_trimmed_text_when_enabled(db_available, monkeypatch):
+    monkeypatch.setenv("CONVERSATION_STORE_TEXT", "true")
+    cid = str(uuid.uuid4())
+    speak = _SpeakRecorder()
+
+    conversation.handle_turn(
+        "  remember my name is Fahad  ", "wake", cid, str(uuid.uuid4()),
+        complete_fn=lambda *a, **k: _ok_completion("Noted."), speak_fn=speak,
+    )
+    received = query_events(event_type="conversation.received", correlation_id=cid)[0]
+    assert received["payload"]["text"] == "remember my name is Fahad"  # stored trimmed
+
+
+# --- The real stub runtime drives a full turn (Task 1.5 acceptance runtime) -
+
+def test_turn_through_real_stub_runtime(db_available, monkeypatch):
+    """text -> core -> real stub LLM -> /speak -> events, end to end in-process.
+
+    The stub runtime (deterministic, no auth) is the Task 1.5 acceptance runtime.
+    This proves the *real* stub output flows through shaping into the responded
+    event and to /speak with the full causation chain — no sidecar HTTP needed.
+    """
+    monkeypatch.delenv("CONVERSATION_STORE_TEXT", raising=False)  # default: false
+    cid = str(uuid.uuid4())
+    seed = str(uuid.uuid4())  # stands in for the voice.transcribed event
+    stub = StubRuntime(get_llm_settings())
+    speak = _SpeakRecorder()
+
+    def complete(prompt, **kwargs):
+        # The handler also passes correlation_id; the stub ignores extra kwargs.
+        return stub.complete(prompt, max_output_tokens=kwargs.get("max_output_tokens"))
+
+    result = conversation.handle_turn(
+        "what time is it", "wake", cid, seed, complete_fn=complete, speak_fn=speak
+    )
+    assert result["status"] == "responded"
+    assert result["runtime"] == "stub"
+
+    received = query_events(event_type="conversation.received", correlation_id=cid)[0]
+    responded = query_events(event_type="conversation.responded", correlation_id=cid)[0]
+    assert responded["payload"]["runtime"] == "stub"
+    assert responded["payload"]["model"] == "stub"
+
+    # The stub echoes the prompt; shaping leaves the short line intact.
+    expected = "Stub runtime acknowledges: what time is it"
+    assert speak.calls == [(expected, cid, str(responded["id"]))]
+    # Causation chain: received <- seed transcription; responded <- received.
+    assert str(received["causation_id"]) == seed
+    assert str(responded["causation_id"]) == str(received["id"])

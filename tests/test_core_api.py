@@ -74,3 +74,19 @@ def test_voice_turn_delegates_to_handler(monkeypatch):
 
 def test_voice_turn_requires_text():
     assert client.post("/voice/turn", json={}).status_code == 422
+
+
+def test_voice_turn_blank_text_is_ignored():
+    # Whitespace-only reaches the handler, which rejects it before any event,
+    # LLM call, or speech (so this needs no DB / mocks).
+    resp = client.post("/voice/turn", json={"text": "   "})
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ignored", "reason": "blank_text"}
+
+
+def test_voice_turn_empty_text_is_ignored():
+    # Empty string also routes to the handler — the core boundary owns blank
+    # handling, so the API no longer pre-rejects it at the validation layer.
+    resp = client.post("/voice/turn", json={"text": ""})
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ignored", "reason": "blank_text"}
