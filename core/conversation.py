@@ -140,6 +140,43 @@ def _fail(
     return {"status": "failed", "stage": stage, "error": error}
 
 
+def _learn_and_recall(
+    text: str, source: str, correlation_id: Optional[str], causation_id: str
+) -> str:
+    """Learn eligible memory from the turn, then recall relevant context for it.
+
+    Both halves are best-effort and fully isolated: a memory failure (including
+    the subsystem being unavailable) must never break a conversation. Memory
+    events are caused by ``conversation.received`` and share its correlation id.
+    Returns a bounded, escaped, provenance-stamped context block (or "").
+
+    Imported lazily so jarvis-core's turn handler has no import-time dependency on
+    the memory stack (pgvector/fastembed) — images without it degrade to nothing.
+    """
+    context = ""
+    try:
+        from core.memory import retrieval, store
+
+        store.learn_from_turn(
+            text, source=source, correlation_id=correlation_id, causation_id=causation_id
+        )
+        context, _ = retrieval.recall_for_turn(
+            text, source=source, correlation_id=correlation_id, causation_id=causation_id
+        )
+    except Exception as exc:  # subsystem missing/broken — fail to nothing
+        try:
+            append_event(
+                "memory.learning_failed",
+                actor=ACTOR,
+                payload={"error": str(exc), "source": source, "stage": "turn_memory"},
+                correlation_id=correlation_id,
+                causation_id=causation_id,
+            )
+        except Exception:
+            pass
+    return context
+
+
 def handle_turn(
     text: str,
     source: str,
@@ -174,12 +211,18 @@ def handle_turn(
         causation_id=causation_id,
     )
 
+    # --- Memory stage (learn, then recall) --------------------------------
+    # Runs after conversation.received, before the LLM. Best-effort: a memory
+    # problem degrades to no context, never a failed turn.
+    memory_context = _learn_and_recall(text, source, correlation_id, str(received_id))
+
     # --- LLM stage --------------------------------------------------------
     try:
         result = complete_fn(
             text,
             max_output_tokens=llm_settings.max_output_tokens,
             correlation_id=correlation_id,
+            memory_context=memory_context,
         )
     except Exception as exc:  # unexpected client error
         return _fail("turn_handler", str(exc), correlation_id, received_id)

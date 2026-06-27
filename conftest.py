@@ -27,3 +27,22 @@ def db_available() -> bool:
     if not _postgres_available():
         pytest.skip("Postgres not reachable — run inside Docker compose")
     return True
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _memory_schema_ready() -> None:
+    """Apply DB migrations once per session so memory-backed tests have a schema.
+
+    Idempotent and advisory-locked; only the cheap psycopg path is imported, so
+    this is safe even in images without the memory deps (it just creates tables in
+    the shared Postgres). No-op when Postgres is unreachable.
+    """
+    if not _postgres_available():
+        return
+    try:
+        from core.memory.migrations import apply_migrations
+
+        apply_migrations()
+    except Exception:
+        pass
+

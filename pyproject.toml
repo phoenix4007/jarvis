@@ -15,6 +15,14 @@ dependencies = [
 dev = [
     "pytest>=8.3",
 ]
+# Installed in the jarvis-core/web image (`uv sync --group memory`) for the
+# durable memory system (task 1.6). Kept out of jarvis-llm so the sidecar stays
+# lean. Embeddings are local/offline + CPU-only (never the voice GPU).
+memory = [
+    "fastembed==0.8.0",     # BAAI/bge-small-en-v1.5, 384-d, CPU (baked at build)
+    "pgvector>=0.3.6",      # official pgvector psycopg adapter (register_vector)
+    "numpy>=1.26",          # MMR vector math (also a fastembed dependency)
+]
 # Installed only in the jarvis-voice image (`uv sync --group voice`), so
 # jarvis-core/web stay lean of piper/onnxruntime/ctranslate2.
 voice = [

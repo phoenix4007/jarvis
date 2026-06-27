@@ -27,8 +27,63 @@ from core.readiness import readiness_report
 _orchestrator = Orchestrator()
 
 
+def _init_memory() -> None:
+    """Migrate the (possibly existing) volume, seed prefs, warm the model.
+
+    Migrations must apply before we serve — they're idempotent and advisory-locked
+    — so a failure there is fatal (re-raised: the container is correctly unhealthy).
+    Seeding and the model warm-up are best-effort: a degraded memory subsystem
+    must not stop core from handling voice turns (fail to nothing).
+    """
+    from core.memory.migrations import apply_migrations
+
+    applied = apply_migrations()
+    print(f"jarvis-core: memory migrations -> {applied or '(up to date)'}", flush=True)
+
+    try:
+        from core.memory.seed import seed_locked_preferences
+
+        seeded = seed_locked_preferences()
+        print(f"jarvis-core: seeded preferences -> {seeded.get('seeded')}", flush=True)
+    except Exception as exc:  # non-fatal
+        print(f"jarvis-core: preference seeding skipped: {exc}", flush=True)
+
+    try:
+        from core.memory import embeddings
+
+        ok, info = embeddings.warm()
+        print(f"jarvis-core: embedding model warm -> ok={ok} ({info})", flush=True)
+    except Exception as exc:  # non-fatal
+        print(f"jarvis-core: embedding model warm skipped: {exc}", flush=True)
+
+
+def _memory_readiness() -> tuple[bool, bool]:
+    """(memory_schema, embedding_model) — guarded, never raises.
+
+    The embedding model is read from the cached (lifespan-warmed) singleton, so
+    this does NOT reload it; the cheap ``python -m core.readiness`` Docker probe
+    intentionally never touches the model at all.
+    """
+    schema = False
+    model = False
+    try:
+        from core.memory.migrations import memory_schema_present
+
+        schema = memory_schema_present()
+    except Exception:
+        pass
+    try:
+        from core.memory import embeddings
+
+        model, _ = embeddings.warm()
+    except Exception:
+        pass
+    return schema, model
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _init_memory()
     _orchestrator.discover()
     _orchestrator.start_all()
     print(
@@ -62,9 +117,15 @@ def health() -> dict:
 @app.get("/ready")
 def ready(response: Response) -> dict:
     report = readiness_report()
+    memory_schema, embedding_model = _memory_readiness()
     if not report.ready:
         response.status_code = 503
-    return {"status": "ready" if report.ready else "not ready", **asdict(report)}
+    return {
+        "status": "ready" if report.ready else "not ready",
+        **asdict(report),
+        "memory_schema": memory_schema,
+        "embedding_model": embedding_model,
+    }
 
 
 @app.post("/voice/turn")

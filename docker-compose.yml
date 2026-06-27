@@ -62,6 +62,13 @@ services:
       VOICE_SERVICE_URL: ${VOICE_SERVICE_URL:-http://jarvis-voice:8200}
       CONVERSATION_STORE_TEXT: ${CONVERSATION_STORE_TEXT:-false}
       CONVERSATION_MAX_RESPONSE_CHARS: ${CONVERSATION_MAX_RESPONSE_CHARS:-320}
+      # Durable memory (task 1.6): local/offline embeddings (baked at build),
+      # one Postgres/pgvector store. Migrations apply at startup on the existing
+      # volume. The model is CPU-only — it never touches the voice GPU.
+      MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
+      MEMORY_EMBEDDING_MODEL: ${MEMORY_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      MEMORY_EMBEDDING_DIR: ${MEMORY_EMBEDDING_DIR:-/models/fastembed}
+      MEMORY_SCOPE_ID: ${MEMORY_SCOPE_ID:-primary}
     depends_on:
       jarvis-postgres:
         condition: service_healthy
