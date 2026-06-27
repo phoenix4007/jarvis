@@ -51,4 +51,29 @@ def complete(
         return CompletionResult.failure(
             settings.runtime, "unknown", f"llm sidecar unreachable: {exc}"
         )
-    return CompletionResult.from_dict(resp.json())
+    try:
+        body = resp.json()
+    except Exception:
+        return CompletionResult.failure(
+            settings.runtime, "unknown", "malformed sidecar response (not valid JSON)"
+        )
+    if not isinstance(body, dict):
+        return CompletionResult.failure(
+            settings.runtime, "unknown", "malformed sidecar response (non-object body)"
+        )
+    # text must be a string — a list/dict passes from_dict silently then raises
+    # downstream (e.g. at shape_for_speech).  status must be a string so result.ok
+    # and error routing behave correctly.
+    if not isinstance(body.get("text", ""), str) or not isinstance(
+        body.get("status", "failed"), str
+    ):
+        return CompletionResult.failure(
+            settings.runtime, "unknown", "malformed sidecar response (invalid field types)"
+        )
+    try:
+        return CompletionResult.from_dict(body)
+    except Exception:
+        # Catches type-conversion errors such as float("bad") for latency_s.
+        return CompletionResult.failure(
+            settings.runtime, "unknown", "malformed sidecar response (invalid field types)"
+        )

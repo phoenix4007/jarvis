@@ -136,22 +136,136 @@ def test_codex_missing_binary_fails_fast(monkeypatch):
     assert "not found" in result.error
 
 
-def test_codex_readiness_requires_binary_and_login(monkeypatch, tmp_path):
+def test_codex_readiness_binary_not_found(monkeypatch):
     monkeypatch.setattr(runtimes.shutil, "which", lambda b: None)
     ok, err = runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).readiness()
     assert ok is False and "not found" in err
 
+
+def test_codex_subscription_readiness_login_status_ok(monkeypatch):
     _which_found(monkeypatch)
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))  # no auth.json yet
+    rec = _Recorder(stdout="Logged in using ChatGPT", returncode=0)
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    ok, err = runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).readiness()
+    assert ok is True and err is None
+    # Runs `codex login status` as an args list, never shell=True.
+    assert rec.args == ["codex", "login", "status"]
+    assert rec.kwargs.get("shell") in (None, False)
+
+
+def test_codex_subscription_readiness_login_status_nonzero(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setattr(runtimes.subprocess, "run", _Recorder(returncode=1))
     ok, err = runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).readiness()
     assert ok is False and "not logged in" in err
 
-    (tmp_path / "auth.json").write_text("{}")
+
+def test_codex_subscription_readiness_login_status_timeout(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setattr(runtimes.subprocess, "run", _Recorder(raise_timeout=True))
     ok, err = runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).readiness()
+    assert ok is False and "timed out" in err
+
+
+def test_codex_subscription_readiness_login_status_exec_error(monkeypatch):
+    _which_found(monkeypatch)
+    def _raise(*args, **kwargs):
+        raise OSError("no such file")
+    monkeypatch.setattr(runtimes.subprocess, "run", _raise)
+    ok, err = runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).readiness()
+    assert ok is False and "exec failed" in err
+
+
+def test_codex_api_key_mode_readiness_key_present(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    ok, err = runtimes.CodexCliRuntime(
+        LLMSettings(runtime="codex_cli", codex_api_key_mode=True)
+    ).readiness()
     assert ok is True and err is None
 
 
-# --- Claude CLI ------------------------------------------------------------
+def test_codex_api_key_mode_readiness_no_key(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    ok, err = runtimes.CodexCliRuntime(
+        LLMSettings(runtime="codex_cli", codex_api_key_mode=True)
+    ).readiness()
+    assert ok is False and "not set" in err
+
+
+# --- Claude CLI readiness --------------------------------------------------
+
+def test_claude_subscription_readiness_auth_status_ok(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout='{"loggedIn": true, "email": "user@example.com"}', returncode=0)
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is True and err is None
+    # Runs `claude auth status` as an args list, never shell=True.
+    assert rec.args == ["claude", "auth", "status"]
+    assert rec.kwargs.get("shell") in (None, False)
+
+
+def test_claude_subscription_readiness_auth_status_logged_out(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout='{"loggedIn": false}', returncode=0)
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is False and "not logged in" in err
+
+
+def test_claude_subscription_readiness_auth_status_nonzero(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setattr(runtimes.subprocess, "run", _Recorder(returncode=1))
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is False and "not logged in" in err
+
+
+def test_claude_subscription_readiness_auth_status_timeout(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setattr(runtimes.subprocess, "run", _Recorder(raise_timeout=True))
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is False and "timed out" in err
+
+
+def test_claude_subscription_readiness_auth_status_exec_error(monkeypatch):
+    _which_found(monkeypatch)
+    def _raise(*args, **kwargs):
+        raise OSError("exec failed")
+    monkeypatch.setattr(runtimes.subprocess, "run", _raise)
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is False and "exec failed" in err
+
+
+def test_claude_subscription_readiness_non_json_output_trusts_exit_code(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout="Successfully logged in", returncode=0)
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    ok, err = runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).readiness()
+    assert ok is True and err is None
+
+
+def test_claude_api_key_mode_readiness_key_present(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    ok, err = runtimes.ClaudeCliRuntime(
+        LLMSettings(runtime="claude_cli", claude_api_key_mode=True)
+    ).readiness()
+    assert ok is True and err is None
+
+
+def test_claude_api_key_mode_readiness_no_key(monkeypatch):
+    _which_found(monkeypatch)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    ok, err = runtimes.ClaudeCliRuntime(
+        LLMSettings(runtime="claude_cli", claude_api_key_mode=True)
+    ).readiness()
+    assert ok is False and "not set" in err
+
+
+# --- Claude CLI completion -------------------------------------------------
 
 def test_claude_parses_json_and_never_uses_bare(monkeypatch):
     _which_found(monkeypatch)
@@ -174,6 +288,9 @@ def test_claude_parses_json_and_never_uses_bare(monkeypatch):
     assert rec.args[:2] == ["claude", "-p"]
     assert "--output-format" in rec.args and "json" in rec.args
     assert "--bare" not in rec.args  # --bare would defeat the Pro login
+    # --tools "" explicitly disables all tool grants — no repo access, no Bash.
+    assert "--tools" in rec.args
+    assert rec.args[rec.args.index("--tools") + 1] == ""
     assert rec.kwargs["input"] == "hi"  # prompt via stdin
     assert "jarvis-llm-" in rec.kwargs["cwd"]
 

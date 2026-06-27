@@ -66,6 +66,14 @@
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
 
+### [2026-06-28] — [Week 1] — Task 1.5 hardening: subscription readiness commands, tool disable, API keys, malformed sidecar response (Claude Code)
+**Did:** Four reviewed gaps in the Task 1.5 LLM runtime closed. (1) CLI subscription readiness now runs the real auth-status commands (`codex login status` / `claude auth status`) via args list, no shell, short 10s timeout, sanitized env (API keys stripped), returning a clear error on timeout/nonzero/exec failure; file-based credential inference removed. API-key-mode readiness unchanged (env-var presence). (2) `ClaudeCliRuntime.complete()` now passes `--tools ""` to disable all tool grants — previously tools were implicitly available; `--bare` still never used. (3) `docker-compose.yml` jarvis-llm now explicitly forwards `OPENAI_API_KEY`, `CODEX_API_KEY`, and `ANTHROPIC_API_KEY` (empty defaults) so API-key mode is opt-in without silent env-leaks; blank placeholders added to `.env.example` with a comment. (4) `core/llm/client.py` now wraps `resp.json()` + isinstance check after any 2xx: a malformed body or non-dict JSON folds into `CompletionResult.failure(runtime=settings.runtime, ...)` so conversation records stage=llm, not turn_handler; no response body or prompt text in error messages.
+**Decisions:** `_auth_present()` signature changed to return `tuple[bool, Optional[str]]` (was `bool`) with `readiness()` delegating directly; cleaner than storing error on the instance. `core/memory/cli.py` left untouched (excluded from this commit as instructed).
+**State:** 55 tests passed (`tests/test_llm_runtimes.py` 33 + `tests/test_llm_client.py` 13 [+4 for field-type fixes], Docker jarvis-llm). `docker compose config --quiet` passed. No image rebuild.
+**Blockers:** none.
+**Next:** Task 1.7 — personality + memory at startup.
+**Commits:** Task 1.5 hardening — subscription readiness, tool disable, API keys, client malformed response.
+
 ### [2026-06-27] — [Week 1] — Task 1.6 hardening: strict context budget + memory-gated core readiness (Claude Code → Codex handoff)
 **Did:** Claude Code began the bounded-render fix, then hit its session limit before completing the task; Codex resumed from the working tree per the handoff protocol. `render_context()` now includes framing in the hard character budget, truncates an oversized first line safely, preserves `[/MEMORY]`, and returns an empty string when framing cannot fit. Core `/ready` now returns 503 when `MEMORY_ENABLED=true` and either the memory schema or cached embedding model is unavailable; disabled memory does not gate readiness. The jarvis-core Docker healthcheck now calls HTTP `/ready` with Python stdlib `urllib`, so container health uses the same complete gate.
 **Decisions:** Episode events remain deferred until before trajectory/workflow learning. An unrelated local edit in `core/memory/cli.py` was left untouched and excluded from this commit.

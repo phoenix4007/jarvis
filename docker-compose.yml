@@ -112,6 +112,11 @@ services:
       # Claude Code CLI (claude_cli). Never uses --bare (would defeat Pro login).
       LLM_CLAUDE_MODEL: ${LLM_CLAUDE_MODEL:-}
       LLM_CLAUDE_API_KEY_MODE: ${LLM_CLAUDE_API_KEY_MODE:-false}
+      # Explicit API keys for API-key mode. Empty by default (subscription mode).
+      # In subscription mode these are stripped from subprocess env automatically.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      CODEX_API_KEY: ${CODEX_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # OpenAI-compatible (openai_compatible) — optional, not default acceptance.
       LLM_OPENAI_COMPAT_BASE_URL: ${LLM_OPENAI_COMPAT_BASE_URL:-}
       LLM_OPENAI_COMPAT_MODEL: ${LLM_OPENAI_COMPAT_MODEL:-}

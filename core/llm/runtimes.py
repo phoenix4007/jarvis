@@ -23,6 +23,9 @@ import tempfile
 import time
 from typing import Optional
 
+# Short timeout for subscription auth-status checks (not a completion call).
+_AUTH_STATUS_TIMEOUT = 10.0
+
 import httpx
 
 from core.llm.config import (
@@ -108,7 +111,7 @@ class _CliRuntime(Runtime):
                 env.pop(key, None)
         return env
 
-    def _auth_present(self) -> bool:  # pragma: no cover - overridden
+    def _auth_present(self) -> tuple[bool, Optional[str]]:  # pragma: no cover - overridden
         raise NotImplementedError
 
     def readiness(self) -> tuple[bool, Optional[str]]:
@@ -119,9 +122,7 @@ class _CliRuntime(Runtime):
                 joined = "/".join(self.api_key_envs)
                 return False, f"{joined} not set (API-key mode)"
             return True, None
-        if not self._auth_present():
-            return False, f"{self.binary} not logged in ({self.login_hint})"
-        return True, None
+        return self._auth_present()
 
 
 class CodexCliRuntime(_CliRuntime):
@@ -136,11 +137,22 @@ class CodexCliRuntime(_CliRuntime):
         self.binary = settings.codex_binary
         self.model = settings.codex_model
 
-    def _auth_present(self) -> bool:
-        codex_home = os.environ.get("CODEX_HOME") or os.path.join(
-            os.path.expanduser("~"), ".codex"
-        )
-        return os.path.exists(os.path.join(codex_home, "auth.json"))
+    def _auth_present(self) -> tuple[bool, Optional[str]]:
+        try:
+            proc = subprocess.run(
+                [self.binary, "login", "status"],
+                capture_output=True,
+                text=True,
+                timeout=_AUTH_STATUS_TIMEOUT,
+                env=self._subprocess_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return False, "codex login status timed out"
+        except Exception as exc:
+            return False, f"codex login status exec failed: {exc}"
+        if proc.returncode != 0:
+            return False, f"codex not logged in ({self.login_hint})"
+        return True, None
 
     def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
         model = self.model or "codex"
@@ -203,13 +215,28 @@ class ClaudeCliRuntime(_CliRuntime):
         self.binary = settings.claude_binary
         self.model = settings.claude_model
 
-    def _auth_present(self) -> bool:
-        home = os.environ.get("HOME") or os.path.expanduser("~")
-        candidates = (
-            os.path.join(home, ".claude", ".credentials.json"),
-            os.path.join(home, ".claude.json"),
-        )
-        return any(os.path.exists(p) for p in candidates)
+    def _auth_present(self) -> tuple[bool, Optional[str]]:
+        try:
+            proc = subprocess.run(
+                [self.binary, "auth", "status"],
+                capture_output=True,
+                text=True,
+                timeout=_AUTH_STATUS_TIMEOUT,
+                env=self._subprocess_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return False, "claude auth status timed out"
+        except Exception as exc:
+            return False, f"claude auth status exec failed: {exc}"
+        if proc.returncode != 0:
+            return False, f"claude not logged in ({self.login_hint})"
+        try:
+            data = json.loads(proc.stdout.strip())
+            if not data.get("loggedIn"):
+                return False, f"claude not logged in ({self.login_hint})"
+        except (ValueError, TypeError):
+            pass  # exit 0 but non-JSON output → trust the exit code
+        return True, None
 
     def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
         model = self.model or "claude"
@@ -217,8 +244,8 @@ class ClaudeCliRuntime(_CliRuntime):
             return CompletionResult.failure(self.name, model, f"{self.binary} CLI not found")
 
         workdir = _isolated_workdir()
-        # No repo context (isolated cwd) and no tool grants — a safe text turn.
-        args = [self.binary, "-p", "--output-format", "json"]
+        # Isolated cwd + --tools "" disables all tool grants — a safe text turn.
+        args = [self.binary, "-p", "--output-format", "json", "--tools", ""]
         if self.model:
             args += ["--model", self.model]
 
