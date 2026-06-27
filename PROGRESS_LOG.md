@@ -66,6 +66,14 @@
 ## ⬛ DAILY ENTRIES
 *(Newest first. Append here.)*
 
+### [2026-06-27] — [Week 1] — Task 1.6 hardening: strict context budget + memory-gated core readiness (Claude Code → Codex handoff)
+**Did:** Claude Code began the bounded-render fix, then hit its session limit before completing the task; Codex resumed from the working tree per the handoff protocol. `render_context()` now includes framing in the hard character budget, truncates an oversized first line safely, preserves `[/MEMORY]`, and returns an empty string when framing cannot fit. Core `/ready` now returns 503 when `MEMORY_ENABLED=true` and either the memory schema or cached embedding model is unavailable; disabled memory does not gate readiness. The jarvis-core Docker healthcheck now calls HTTP `/ready` with Python stdlib `urllib`, so container health uses the same complete gate.
+**Decisions:** Episode events remain deferred until before trajectory/workflow learning. An unrelated local edit in `core/memory/cli.py` was left untouched and excluded from this commit.
+**State:** Focused Docker tests for context bounds and core readiness: **12 passed**. `docker compose config --quiet` passed. Full suites and image rebuild intentionally not repeated for this narrow hardening pass.
+**Blockers:** none.
+**Next:** Task 1.7 — personality + memory at startup.
+**Commits:** strict memory context budget + readiness gate (this session).
+
 ### [2026-06-27] — [Week 1] — Task 1.6 follow-up: forward the recall-tuning env into jarvis-core (Claude Code)
 **Did:** Independent review found `docker-compose.yml` documented (in `.env.example`) the recall knobs but never forwarded them, so setting `MEMORY_RECALL_LIMIT` / `MEMORY_RECALL_FETCH` / `MEMORY_RECALL_MMR_LAMBDA` / `MEMORY_RRF_K` / `MEMORY_CONTEXT_MAX_CHARS` in `.env` silently no-op'd (the container always used code defaults). Added all five to the jarvis-core `environment` (`${VAR:-default}`, defaults mirroring `core.memory.config.MemorySettings`). Added a deterministic, pure `tests/memory/test_config.py` (no DB/model — runs in every image) that locks each env-name→setting mapping and the shared defaults.
 **Decisions:** Defaults in compose, `.env.example`, the config test, and `MemorySettings` are kept identical, so a fresh clone behaves the same whether or not the vars are set; only an explicit `.env` override changes behavior now.

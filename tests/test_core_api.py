@@ -6,6 +6,8 @@ need no DB, LLM sidecar, or voice service.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
 from core import api
@@ -26,6 +28,8 @@ def test_ready_ok_when_report_ready(monkeypatch):
         "readiness_report",
         lambda: Readiness(postgres=True, vector_extension=True, can_append_event=True, redis=True),
     )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(api, "_memory_readiness", lambda: (True, True))
     resp = client.get("/ready")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ready"
@@ -37,9 +41,63 @@ def test_ready_503_when_report_not_ready(monkeypatch):
         "readiness_report",
         lambda: Readiness(postgres=False, vector_extension=False, can_append_event=False, redis=False),
     )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(api, "_memory_readiness", lambda: (True, True))
     resp = client.get("/ready")
     assert resp.status_code == 503
     assert resp.json()["status"] == "not ready"
+
+
+def test_ready_503_when_enabled_memory_schema_is_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "readiness_report",
+        lambda: Readiness(postgres=True, vector_extension=True, can_append_event=True, redis=True),
+    )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(api, "_memory_readiness", lambda: (False, True))
+
+    resp = client.get("/ready")
+
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "not ready"
+    assert resp.json()["memory_schema"] is False
+
+
+def test_ready_503_when_enabled_embedding_model_is_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "readiness_report",
+        lambda: Readiness(postgres=True, vector_extension=True, can_append_event=True, redis=True),
+    )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(api, "_memory_readiness", lambda: (True, False))
+
+    resp = client.get("/ready")
+
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "not ready"
+    assert resp.json()["embedding_model"] is False
+
+
+def test_ready_does_not_gate_memory_when_disabled(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "readiness_report",
+        lambda: Readiness(postgres=True, vector_extension=True, can_append_event=True, redis=True),
+    )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=False))
+    monkeypatch.setattr(
+        api,
+        "_memory_readiness",
+        lambda: (_ for _ in ()).throw(AssertionError("disabled memory must not be probed")),
+    )
+
+    resp = client.get("/ready")
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ready"
+    assert resp.json()["memory_enabled"] is False
 
 
 def test_voice_turn_delegates_to_handler(monkeypatch):

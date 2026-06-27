@@ -244,21 +244,48 @@ def _escape(content: str) -> str:
 
 
 def render_context(results: list[dict], *, max_chars: Optional[int] = None) -> str:
-    """Render <=6 memories as a compact, provenance-stamped, bounded block."""
+    """Render <=6 memories as a compact, provenance-stamped, bounded block.
+
+    The returned block NEVER exceeds ``max_chars`` (framing included) — even when
+    the very first memory line alone would overflow, in which case that line is
+    safely truncated (``…``-marked) so the closing ``[/MEMORY]`` is still emitted.
+    If the budget is too small to frame even a one-character memory, "" is
+    returned rather than an unclosed, malformed block.
+    """
     if not results:
         return ""
-    budget = max_chars or get_memory_settings().context_max_chars
-    lines = [_BLOCK_OPEN]
-    used = len(_BLOCK_OPEN) + len(_BLOCK_CLOSE) + 2
+    budget = (
+        get_memory_settings().context_max_chars
+        if max_chars is None
+        else max(0, int(max_chars))
+    )
+
+    # Final block = open + "\n" + line_1 + "\n" + ... + line_K + "\n" + close.
+    # Fixed cost (K=0, i.e. "open\nclose") is len(open)+len(close)+1; each content
+    # line then costs len(line)+1 (the line plus its single leading newline).
+    fixed = len(_BLOCK_OPEN) + len(_BLOCK_CLOSE) + 1
+    if budget < fixed + 2:  # no room to frame even a 1-char memory -> emit nothing
+        return ""
+    content_budget = budget - fixed  # chars left for all the "len(line)+1" terms
+
+    lines: list[str] = []
     for i, r in enumerate(results, 1):
         line = (f"{i}. ({r['kind']}/{r['canonical_key']} · conf "
                 f"{r['confidence']:.2f}) {_escape(r['content'])}")
-        if used + len(line) + 1 > budget and len(lines) > 1:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    lines.append(_BLOCK_CLOSE)
-    return "\n".join(lines)
+        if len(line) + 1 <= content_budget:
+            lines.append(line)
+            content_budget -= len(line) + 1
+            continue
+        if not lines:
+            # First line alone overflows: truncate it to exactly fill the budget
+            # (content_budget >= 2 here, so keep >= 1). Truncating escaped content
+            # can't reintroduce a [/MEMORY] breakout — escaping already neutralised
+            # any, and slicing only removes characters.
+            keep = content_budget - 1  # reserve 1 for this line's leading newline
+            lines.append(line[: keep - 1] + "…")
+        break
+
+    return "\n".join([_BLOCK_OPEN, *lines, _BLOCK_CLOSE])
 
 
 def _recalled_payload(query: str, results: list[dict], source: str) -> dict:

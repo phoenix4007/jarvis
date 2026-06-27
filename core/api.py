@@ -2,13 +2,13 @@
 
 Endpoints (production health-check standard):
 - ``GET /health`` — liveness: the process is up.
-- ``GET /ready``  — readiness: reuses ``core.readiness`` (Postgres reachable with
-  the ``vector`` extension, an event can append, Redis answers). 503 until ready.
+- ``GET /ready``  — readiness: Postgres, pgvector, event append, Redis, and (when
+  enabled) the memory schema and local embedding model. 503 until ready.
 - ``POST /voice/turn`` — run one conversation turn (text -> LLM -> spoken reply).
 
 On startup the orchestrator discovers + starts features (the role the heartbeat
 held in task 1.1); the deterministic heartbeat loop itself lands in task 4.3.
-The Docker healthcheck stays ``python -m core.readiness`` (same readiness logic).
+The Docker healthcheck calls this endpoint so it uses the complete readiness gate.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from fastapi import FastAPI, Response
 from pydantic import BaseModel
 
 from core import conversation
+from core.memory.config import get_memory_settings
 from core.orchestrator import Orchestrator
 from core.readiness import readiness_report
 
@@ -61,8 +62,7 @@ def _memory_readiness() -> tuple[bool, bool]:
     """(memory_schema, embedding_model) — guarded, never raises.
 
     The embedding model is read from the cached (lifespan-warmed) singleton, so
-    this does NOT reload it; the cheap ``python -m core.readiness`` Docker probe
-    intentionally never touches the model at all.
+    this does NOT reload it during normal operation.
     """
     schema = False
     model = False
@@ -117,12 +117,19 @@ def health() -> dict:
 @app.get("/ready")
 def ready(response: Response) -> dict:
     report = readiness_report()
-    memory_schema, embedding_model = _memory_readiness()
-    if not report.ready:
+    memory_enabled = get_memory_settings().enabled
+    if memory_enabled:
+        memory_schema, embedding_model = _memory_readiness()
+    else:
+        memory_schema, embedding_model = False, False
+    memory_ready = not memory_enabled or (memory_schema and embedding_model)
+    is_ready = report.ready and memory_ready
+    if not is_ready:
         response.status_code = 503
     return {
-        "status": "ready" if report.ready else "not ready",
+        "status": "ready" if is_ready else "not ready",
         **asdict(report),
+        "memory_enabled": memory_enabled,
         "memory_schema": memory_schema,
         "embedding_model": embedding_model,
     }

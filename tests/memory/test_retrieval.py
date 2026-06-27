@@ -117,11 +117,39 @@ def test_render_context_bounded_provenanced_escaped(db_available, scope):
     block = retrieval.render_context(results, max_chars=400)
     assert block.startswith("[MEMORY")
     assert block.rstrip().endswith("[/MEMORY]")
-    assert len(block) <= 400 + 200  # bounded (allow header/footer slack)
+    assert len(block) <= 400
     assert "conf 0.93" in block or "user.name" in block  # provenance present
     # The only real closer is the footer — the injected one is neutralised.
     assert block.count("[/MEMORY]") == 1
     assert "(/MEMORY)" in block
+
+
+def test_render_context_truncates_long_first_memory_to_exact_budget():
+    results = [{
+        "kind": KIND_FACT,
+        "canonical_key": "note.long",
+        "confidence": 0.91,
+        "content": "long explicit memory " * 100,
+    }]
+
+    block = retrieval.render_context(results, max_chars=120)
+
+    assert len(block) <= 120
+    assert block.startswith("[MEMORY")
+    assert block.endswith("[/MEMORY]")
+    assert block.count("[/MEMORY]") == 1
+    assert "…" in block
+
+
+def test_render_context_returns_empty_when_budget_cannot_fit_framing():
+    results = [{
+        "kind": KIND_FACT,
+        "canonical_key": "note.long",
+        "confidence": 0.91,
+        "content": "long explicit memory",
+    }]
+
+    assert retrieval.render_context(results, max_chars=0) == ""
 
 
 # --- metadata-only recalled event -------------------------------------------

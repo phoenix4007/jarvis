@@ -83,8 +83,8 @@ services:
       jarvis-llm:
         condition: service_healthy
     healthcheck:
-      # Ready = Postgres+Redis reachable, vector present, an event can append.
-      test: ["CMD", "python", "-m", "core.readiness"]
+      # HTTP /ready also gates the memory schema/model when memory is enabled.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/ready', timeout=5).read()"]
       interval: 10s
       timeout: 10s
       retries: 5
