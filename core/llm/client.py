@@ -16,30 +16,31 @@ from core.llm.config import LLMSettings, get_llm_settings
 from core.llm.models import CompletionResult
 
 
-def _compose(prompt: str, memory_context: Optional[str]) -> str:
-    """Prepend the bounded memory block (if any) as reference data, then the turn.
-
-    The memory block is rendered + escaped + provenance-stamped upstream (in
-    core.memory.retrieval); here it is just a prefix string, so callers/tests that
-    forward only ``prompt`` are unaffected.
-    """
-    if memory_context:
-        return f"{memory_context}\n\n{prompt}"
-    return prompt
-
-
 def complete(
     prompt: str,
     *,
     max_output_tokens: Optional[int] = None,
     correlation_id: Optional[str] = None,
+    system_prompt: Optional[str] = None,
     memory_context: Optional[str] = None,
     settings: Optional[LLMSettings] = None,
 ) -> CompletionResult:
+    """POST one completion to the sidecar.
+
+    ``system_prompt`` (non-sensitive persona) and ``memory_context`` (bounded
+    reference block) are sent as **separate** fields — core never flattens them
+    into ``prompt``. The sidecar's active runtime decides how to place each
+    (system-prompt flag, system message, or delimited stdin) so memory/user text
+    never lands in a subprocess's argv.
+    """
     settings = settings or get_llm_settings()
-    payload: dict = {"prompt": _compose(prompt, memory_context), "correlation_id": correlation_id}
+    payload: dict = {"prompt": prompt, "correlation_id": correlation_id}
     if max_output_tokens is not None:
         payload["max_output_tokens"] = max_output_tokens
+    if system_prompt:
+        payload["system_prompt"] = system_prompt
+    if memory_context:
+        payload["memory_context"] = memory_context
     try:
         resp = httpx.post(
             f"{settings.service_url}/complete",

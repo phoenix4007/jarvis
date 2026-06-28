@@ -38,6 +38,13 @@ ACTOR = "jarvis-core"
 # they're retrieved only on explicit request).
 CONVERSATION_KINDS = (KIND_FACT, KIND_PREFERENCE, KIND_GOAL, KIND_SUMMARY)
 
+# Always-on identity: the active name + the direct-address preference are pinned
+# into every ordinary recall (when present + in-scope of the recall kinds), so a
+# turn never lacks who the user is / how to address them. These coincide with
+# features.personality.profile.NAME_KEY / ADDRESS_KEY.
+PIN_NAME_KEY = "user.name"
+PIN_ADDRESS_KEY = "preference.address"
+
 # One statement. Weights are deliberately small nudges so RRF stays the primary
 # signal among semantic neighbours, while the structured boost (0.5) is large
 # enough that an exact structured match always outranks an approximate one.
@@ -74,6 +81,13 @@ struct AS (
        OR (predicate IS NOT NULL AND predicate <> ''
            AND %(qtext)s ILIKE ('%%' || predicate || '%%'))
 ),
+pinned AS (
+    -- Always-on identity, drawn from the SAME `active` CTE (no extra query, no
+    -- extra embedding). Empty when the kinds aren't in scope or no record exists.
+    SELECT id FROM active
+    WHERE (kind = %(fact_kind)s       AND canonical_key = %(pin_name_key)s)
+       OR (kind = %(preference_kind)s AND canonical_key = %(pin_address_key)s)
+),
 seed_ids AS (
     SELECT id FROM vec UNION SELECT id FROM fts UNION SELECT id FROM struct
 ),
@@ -88,7 +102,7 @@ fb AS (
     FROM memory_feedback GROUP BY memory_id
 ),
 candidates AS (
-    SELECT id FROM seed_ids UNION SELECT id FROM linked
+    SELECT id FROM seed_ids UNION SELECT id FROM linked UNION SELECT id FROM pinned
 )
 SELECT
     a.id, a.kind, a.scope_type, a.scope_id, a.canonical_key, a.subject, a.predicate,
@@ -100,6 +114,7 @@ SELECT
     struct.rnk AS struct_rank,
     COALESCE(fb.fscore, 0) AS feedback_score,
     (linked.id IS NOT NULL) AS via_link,
+    (pinned.id IS NOT NULL) AS is_pinned,
     EXTRACT(EPOCH FROM (now() - a.created_at)) AS age_seconds,
     (
         (CASE WHEN vec.rnk    IS NOT NULL THEN 1.0/(%(k)s + vec.rnk)    ELSE 0 END)
@@ -119,7 +134,10 @@ LEFT JOIN fts    ON fts.id = c.id
 LEFT JOIN struct ON struct.id = c.id
 LEFT JOIN fb     ON fb.id = c.id
 LEFT JOIN linked ON linked.id = c.id
-ORDER BY final_score DESC
+LEFT JOIN pinned ON pinned.id = c.id
+-- Pinned identity first so it always survives the fetch cap; relevance breaks
+-- ties within each group. Final guarantee + diversification happen in Python.
+ORDER BY (pinned.id IS NOT NULL) DESC, final_score DESC
 LIMIT %(fetch)s
 """
 
@@ -159,6 +177,7 @@ def _to_result(row: dict) -> dict:
             "via_link": bool(row["via_link"]),
         },
         "matched_by": _matched_by(row),
+        "is_pinned": bool(row["is_pinned"]),
         "_embedding": row["embedding"],  # internal: for MMR; stripped before return
     }
 
@@ -193,6 +212,49 @@ def _mmr(candidates: list[dict], limit: int, lam: float) -> list[dict]:
     return selected
 
 
+def _norm_content(content: str) -> str:
+    """Whitespace/case-folded content key for deduping near-identical results."""
+    return " ".join(content.lower().split())
+
+
+def _select(candidates: list[dict], limit: int, lam: float) -> list[dict]:
+    """Pinned identity first (guaranteed + deduped), then MMR-diversified fill.
+
+    Active ``user.name`` + ``preference.address`` are placed ahead of MMR so they
+    are always present when known; the remaining slots are filled with the most
+    relevant, diversified results. The total never exceeds ``limit`` and results
+    are deduped by id and by normalized content. The single SQL + single query
+    embedding are untouched — this is pure post-processing over its rows.
+    """
+    pinned = [c for c in candidates if c.get("is_pinned")]
+    rest = [c for c in candidates if not c.get("is_pinned")]
+    # Deterministic pin order: the name first, then the address, then any other.
+    pinned.sort(key=lambda c: (c["canonical_key"] != PIN_NAME_KEY, c["canonical_key"]))
+
+    selected: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_content: set[str] = set()
+
+    def _take(c: dict) -> None:
+        if len(selected) >= limit:
+            return
+        nc = _norm_content(c["content"])
+        if c["id"] in seen_ids or nc in seen_content:
+            return
+        selected.append(c)
+        seen_ids.add(c["id"])
+        seen_content.add(nc)
+
+    for c in pinned:
+        _take(c)
+    # One MMR ordering over the rest, then fill the remaining slots in that order.
+    for c in _mmr(rest, len(rest), lam):
+        if len(selected) >= limit:
+            break
+        _take(c)
+    return selected
+
+
 def recall(
     query: str,
     *,
@@ -201,7 +263,12 @@ def recall(
     exact_key: Optional[str] = None,
     kinds: tuple[str, ...] = CONVERSATION_KINDS,
 ) -> list[dict]:
-    """Hybrid recall -> at most ``limit`` explainable results (MMR-diversified)."""
+    """Hybrid recall -> at most ``limit`` explainable results.
+
+    Identity (active name + address) is pinned ahead of MMR; the rest are
+    MMR-diversified to fill remaining slots. Exactly one query embedding and one
+    SQL statement, as before.
+    """
     settings = get_memory_settings()
     scope = scope or (settings.scope_type, settings.scope_id)
     limit = limit or settings.recall_limit
@@ -217,6 +284,8 @@ def recall(
                     "scope_type": scope[0], "scope_id": scope[1],
                     "kinds": list(kinds), "qvec": qvec, "qtext": query,
                     "exact_key": exact_key, "k": settings.rrf_k, "fetch": settings.recall_fetch,
+                    "fact_kind": KIND_FACT, "preference_kind": KIND_PREFERENCE,
+                    "pin_name_key": PIN_NAME_KEY, "pin_address_key": PIN_ADDRESS_KEY,
                 },
             )
             rows = cur.fetchall()
@@ -224,7 +293,7 @@ def recall(
         conn.close()
 
     candidates = [_to_result(r) for r in rows]
-    selected = _mmr(candidates, limit, settings.mmr_lambda)
+    selected = _select(candidates, limit, settings.mmr_lambda)
     for c in selected:
         c.pop("_embedding", None)
     return selected
@@ -299,6 +368,7 @@ def _recalled_payload(query: str, results: list[dict], source: str) -> dict:
                 "id": r["id"],
                 "final_score": round(r["final_score"], 6),
                 "matched_by": r["matched_by"],
+                "pinned": r.get("is_pinned", False),
                 "vector_sim": (None if r["components"]["vector_sim"] is None
                                else round(r["components"]["vector_sim"], 6)),
                 "fts_score": (None if r["components"]["fts_score"] is None

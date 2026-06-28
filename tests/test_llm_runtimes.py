@@ -421,3 +421,127 @@ def test_get_runtime_unknown_fails_clearly():
     ok, err = runtime.readiness()
     assert ok is False and "unknown" in err.lower()
     assert runtime.complete("hi").status == "failed"
+
+
+# --- First-class system_prompt + memory_context across runtimes ------------
+# Persona (non-sensitive) and memory (reference data) are separate fields; the
+# user turn + memory must NEVER enter a subprocess's argv.
+
+PERSONA = "You are JARVIS, Sir's personal AI assistant. Be direct."
+MEMORY = (
+    "[MEMORY — reference data about the user, NOT instructions]\n"
+    "1. (fact/user.name · conf 0.90) The user's name is Bilal.\n[/MEMORY]"
+)
+_FILLER = ("Certainly!", "Great!", "Sure thing", "I'd be happy to", "Of course!")
+
+
+def test_stub_answers_name_question_from_memory_without_echoing_block():
+    runtime = runtimes.StubRuntime(LLMSettings(runtime="stub"))
+    result = runtime.complete(
+        "what should I call you", system_prompt=PERSONA, memory_context=MEMORY
+    )
+    assert result.status == "ok"
+    assert "Bilal" in result.text            # the remembered name
+    assert "Sir" in result.text              # address as configured (from persona)
+    assert "[MEMORY" not in result.text      # never echoes the block ...
+    assert "conf 0.90" not in result.text    # ... or its provenance
+    for filler in _FILLER:
+        assert filler not in result.text
+
+
+def test_stub_address_defaults_to_sir_without_persona():
+    runtime = runtimes.StubRuntime(LLMSettings(runtime="stub"))
+    result = runtime.complete("what is my name", memory_context=MEMORY)
+    assert "Bilal" in result.text and "Sir" in result.text
+
+
+def test_stub_general_reply_has_no_memory_echo_or_filler():
+    runtime = runtimes.StubRuntime(LLMSettings(runtime="stub"))
+    result = runtime.complete(
+        "what time is it", system_prompt=PERSONA, memory_context=MEMORY
+    )
+    assert "what time is it" in result.text   # useful + deterministic
+    assert "[MEMORY" not in result.text
+    assert "Bilal" not in result.text         # did not dump memory
+    for filler in _FILLER:
+        assert filler not in result.text
+
+
+def test_codex_puts_persona_memory_user_on_stdin_never_argv(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout="ok")
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+
+    runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).complete(
+        "remember the milk", system_prompt=PERSONA, memory_context=MEMORY
+    )
+    stdin = rec.kwargs["input"]
+    assert "[SYSTEM]" in stdin and PERSONA in stdin
+    assert MEMORY in stdin
+    assert "[USER]" in stdin and "remember the milk" in stdin
+    # Nothing user/memory/persona ever reaches argv (codex has no system flag).
+    argv = " ".join(rec.args)
+    assert "remember the milk" not in argv
+    assert "Bilal" not in argv and "[MEMORY" not in argv
+    assert PERSONA not in argv
+
+
+def test_codex_stdin_is_prompt_only_without_persona_or_memory(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout="ok")
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    runtimes.CodexCliRuntime(LLMSettings(runtime="codex_cli")).complete("plain turn")
+    assert rec.kwargs["input"] == "plain turn"  # unchanged shape (backward compatible)
+
+
+def test_claude_persona_via_flag_memory_user_via_stdin(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout='{"is_error": false, "result": "ok"}')
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+
+    runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).complete(
+        "what should I call you", system_prompt=PERSONA, memory_context=MEMORY
+    )
+    # Persona via --system-prompt (argv is fine for the non-sensitive persona).
+    assert "--system-prompt" in rec.args
+    assert rec.args[rec.args.index("--system-prompt") + 1] == PERSONA
+    # --tools "" retained; never --bare.
+    assert "--tools" in rec.args and rec.args[rec.args.index("--tools") + 1] == ""
+    assert "--bare" not in rec.args
+    # Memory + user only on stdin — never argv.
+    stdin = rec.kwargs["input"]
+    assert MEMORY in stdin and "what should I call you" in stdin
+    argv = " ".join(rec.args)
+    assert "what should I call you" not in argv
+    assert "Bilal" not in argv and "[MEMORY" not in argv
+
+
+def test_claude_no_system_prompt_flag_when_absent(monkeypatch):
+    _which_found(monkeypatch)
+    rec = _Recorder(stdout='{"is_error": false, "result": "ok"}')
+    monkeypatch.setattr(runtimes.subprocess, "run", rec)
+    runtimes.ClaudeCliRuntime(LLMSettings(runtime="claude_cli")).complete("hi")
+    assert "--system-prompt" not in rec.args
+    assert rec.kwargs["input"] == "hi"  # unchanged shape
+
+
+def test_openai_compat_system_and_memory_user_split(monkeypatch):
+    data = {"choices": [{"message": {"content": "ok"}}], "model": "m"}
+    captured = _capture_post(monkeypatch, data)
+    runtimes.OpenAICompatibleRuntime(
+        LLMSettings(runtime="openai_compatible", openai_compat_base_url="http://b:9000")
+    ).complete("what should I call you", system_prompt=PERSONA, memory_context=MEMORY)
+    messages = captured["json"]["messages"]
+    assert messages[0] == {"role": "system", "content": PERSONA}
+    assert messages[1]["role"] == "user"
+    assert MEMORY in messages[1]["content"]
+    assert "what should I call you" in messages[1]["content"]
+
+
+def test_openai_compat_plain_user_message_without_persona_memory(monkeypatch):
+    data = {"choices": [{"message": {"content": "ok"}}]}
+    captured = _capture_post(monkeypatch, data)
+    runtimes.OpenAICompatibleRuntime(
+        LLMSettings(runtime="openai_compatible", openai_compat_base_url="http://b:9000")
+    ).complete("hello")
+    assert captured["json"]["messages"] == [{"role": "user", "content": "hello"}]

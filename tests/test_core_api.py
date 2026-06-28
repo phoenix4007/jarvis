@@ -100,6 +100,45 @@ def test_ready_does_not_gate_memory_when_disabled(monkeypatch):
     assert resp.json()["memory_enabled"] is False
 
 
+def _all_ready(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "readiness_report",
+        lambda: Readiness(postgres=True, vector_extension=True, can_append_event=True, redis=True),
+    )
+    monkeypatch.setattr(api, "get_memory_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(api, "_memory_readiness", lambda: (True, True))
+
+
+def test_ready_reports_personality_fields(monkeypatch):
+    _all_ready(monkeypatch)
+    monkeypatch.setattr(api, "_personality_readiness", lambda: (True, True, "1.0.0"))
+    resp = client.get("/ready")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["personality_enabled"] is True
+    assert body["personality_loaded"] is True
+    assert body["persona_version"] == "1.0.0"
+
+
+def test_ready_503_when_personality_enabled_but_not_loaded(monkeypatch):
+    _all_ready(monkeypatch)
+    monkeypatch.setattr(api, "_personality_readiness", lambda: (True, False, "1.0.0"))
+    resp = client.get("/ready")
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "not ready"
+    assert resp.json()["personality_loaded"] is False
+
+
+def test_ready_does_not_gate_when_personality_disabled(monkeypatch):
+    _all_ready(monkeypatch)
+    monkeypatch.setattr(api, "_personality_readiness", lambda: (False, False, "1.0.0"))
+    resp = client.get("/ready")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ready"
+    assert resp.json()["personality_enabled"] is False
+
+
 def test_voice_turn_delegates_to_handler(monkeypatch):
     seen = {}
 

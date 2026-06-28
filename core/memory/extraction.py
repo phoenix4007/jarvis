@@ -71,8 +71,8 @@ def _slug(text: str, limit: int = 48) -> str:
 
 
 def _clean_name(raw: str) -> str:
-    # Cut at the first conjunction/clause boundary so "Fahad and i like tea"
-    # yields just "Fahad".
+    # Cut at the first conjunction/clause boundary so "Sir and i like tea"
+    # yields just "Sir".
     chunk = re.split(r"\s+(?:and|but|,|;|\.|because|who|which)\b", raw, maxsplit=1)[0]
     name = _norm(chunk)
     name = re.sub(r"[^A-Za-z .'\-]", "", name).strip()

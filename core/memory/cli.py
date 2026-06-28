@@ -2,7 +2,7 @@
 
     python -m core.memory.cli recall "what should I call you"
     python -m core.memory.cli list --kind fact
-    python -m core.memory.cli learn  "my name is Fahad"
+    python -m core.memory.cli learn  "my name is Sir"
     python -m core.memory.cli correct "actually my name is Bilal"
     python -m core.memory.cli forget "my name"
     python -m core.memory.cli rebuild
@@ -107,6 +107,14 @@ def _cmd_seed(_args) -> int:
     return 0
 
 
+def _cmd_retire_name(args) -> int:
+    from core.memory.admin import retire_name
+
+    out = retire_name(args.old, replacement=args.replacement)
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
 def _cmd_episode(args) -> int:
     from core.memory.store import record_episode
 
@@ -167,6 +175,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("seed", help="seed locked preferences (idempotent)")
     p.set_defaults(func=_cmd_seed)
+
+    p = sub.add_parser(
+        "retire-name",
+        help="event-backed: correct the primary user.name + retract every other "
+             "active row mentioning a name (idempotent; never mutates events)",
+    )
+    p.add_argument("old")
+    p.add_argument("--replacement", default="Sir")
+    p.set_defaults(func=_cmd_retire_name)
 
     p = sub.add_parser("episode", help="record a manually-judged episode")
     p.add_argument("--objective", required=True)

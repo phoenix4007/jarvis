@@ -8,7 +8,7 @@ and log metadata without the value ever touching a record, an embedding, the
 FTS, a summary, or an event payload.
 
 Design bias: when in doubt about a secret, flag it (reject), but keep the
-patterns specific enough that ordinary identity facts ("my name is Fahad") and
+patterns specific enough that ordinary identity facts ("my name is Sir") and
 preferences ("don't waste time on hardening") never trip a category.
 """
 

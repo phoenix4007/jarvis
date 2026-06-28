@@ -69,18 +69,18 @@ def _learn(text, scope, cid):
 
 def test_learn_creates_active_record_and_event(db_available, scope):
     cid = str(uuid.uuid4())
-    out = _learn("my name is Fahad", scope, cid)
+    out = _learn("my name is Sir", scope, cid)
     assert out["status"] == "learned" and out["operations"][0]["op"] == "learned"
 
     rows = _active(scope, "fact", "user.name")
-    assert len(rows) == 1 and rows[0]["value"] == {"name": "Fahad"}
+    assert len(rows) == 1 and rows[0]["value"] == {"name": "Sir"}
     assert query_events(event_type="memory.learned", correlation_id=cid)
 
 
 def test_same_value_confirms_without_duplicate(db_available, scope):
-    _learn("my name is Fahad", scope, str(uuid.uuid4()))
+    _learn("my name is Sir", scope, str(uuid.uuid4()))
     cid = str(uuid.uuid4())
-    out = _learn("my name is Fahad", scope, cid)
+    out = _learn("my name is Sir", scope, cid)
     assert out["operations"][0]["op"] == "confirmed"
     assert len(_active(scope, "fact", "user.name")) == 1          # no duplicate
     assert query_events(event_type="memory.confirmed", correlation_id=cid)
@@ -88,7 +88,7 @@ def test_same_value_confirms_without_duplicate(db_available, scope):
 
 
 def test_different_value_corrects_and_supersedes(db_available, scope):
-    _learn("my name is Fahad", scope, str(uuid.uuid4()))
+    _learn("my name is Sir", scope, str(uuid.uuid4()))
     old = _active(scope, "fact", "user.name")[0]
     cid = str(uuid.uuid4())
     out = _learn("actually my name is Bilal", scope, cid)
@@ -115,7 +115,7 @@ def test_different_value_corrects_and_supersedes(db_available, scope):
 
 
 def test_forget_retracts_and_excludes_from_active(db_available, scope):
-    _learn("my name is Fahad", scope, str(uuid.uuid4()))
+    _learn("my name is Sir", scope, str(uuid.uuid4()))
     cid = str(uuid.uuid4())
     _learn("forget my name", scope, cid)
     assert _active(scope, "fact", "user.name") == []
@@ -126,8 +126,8 @@ def test_unique_active_index_allows_fact_and_preference_same_key(db_available, s
     # The partial unique index keys on (scope, KIND, canonical_key) — so
     # fact:user.name and preference:user.name can both be active at once.
     for kind, value, content in [
-        ("fact", {"name": "Fahad"}, "The user's name is Fahad."),
-        ("preference", {"text": "go by Fahad"}, "The user prefers to be addressed as Fahad."),
+        ("fact", {"name": "Sir"}, "The user's name is Sir."),
+        ("preference", {"text": "go by Sir"}, "The user prefers to be addressed as Sir."),
     ]:
         up = Upsert(kind=kind, canonical_key="user.name", subject="user",
                     predicate="name", value=value, content=content,
@@ -153,14 +153,14 @@ def test_failed_projection_rolls_back_event(db_available, scope, monkeypatch):
 
     monkeypatch.setattr(store, "_insert_record", boom)
     cid = str(uuid.uuid4())
-    _learn("my name is Fahad", scope, cid)
+    _learn("my name is Sir", scope, cid)
 
     # The memory.learned event must NOT persist (rolled back with the projection).
     assert query_events(event_type="memory.learned", correlation_id=cid) == []
     assert _active(scope, "fact", "user.name") == []
     # ...and the failure is recorded (metadata only).
     failed = query_events(event_type="memory.learning_failed", correlation_id=cid)
-    assert failed and "my name is Fahad" not in str(failed[0]["payload"])
+    assert failed and "my name is Sir" not in str(failed[0]["payload"])
 
 
 # --- sensitive turns never reach a record / embedding / event payload --------
@@ -186,6 +186,6 @@ def test_sensitive_turn_is_refused_metadata_only(db_available, scope):
 
 def test_scope_isolation(db_available, scope):
     other = ("user", f"t-{uuid.uuid4().hex[:10]}")
-    _learn("my name is Fahad", scope, str(uuid.uuid4()))
+    _learn("my name is Sir", scope, str(uuid.uuid4()))
     assert _active(scope, "fact", "user.name")
     assert _active(other, "fact", "user.name") == []

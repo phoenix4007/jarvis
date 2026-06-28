@@ -1,9 +1,13 @@
-"""Seed Fahad's locked preferences into memory, idempotently.
+"""Seed Sir's locked preferences into memory, idempotently.
 
-These mirror the "Fahad's preferences" block in CLAUDE.md — which stays the
+These mirror the "Sir's preferences" block in CLAUDE.md — which stays the
 canonical source for the build agents. Seeding only *reflects* those into the
 runtime memory store so JARVIS respects them at conversation time too. Runtime
 memory never edits CLAUDE.md; promotion the other way is a future, explicit step.
+
+Includes the durable **direct-address** preference (``preference.address`` =
+``Sir``) — one of the two always-on identity records the personality feature
+pins at recall/startup (the other being ``fact/user.name``).
 
 Idempotent: a preference already active for its (scope, kind, key) is left
 untouched, so re-running on every boot is a no-op (no duplicate ``memory.seeded``).
@@ -30,10 +34,27 @@ class SeedPreference:
     # A verbatim fragment that also appears in CLAUDE.md — lets a test prove the
     # seed stays represented by the contract file.
     claude_md_anchor: str
+    # Optional structured value (defaults to {"text": content}). The address
+    # preference carries {"address": "Sir"} so the identity profile can read it.
+    value: Optional[dict] = None
+    predicate: str = "preference"
+    importance: float = 0.9
 
 
-# Lifted from CLAUDE.md "Fahad's preferences (remembered — respect always)".
+# Lifted from CLAUDE.md "Sir's preferences (remembered — respect always)".
 SEED_PREFERENCES: tuple[SeedPreference, ...] = (
+    SeedPreference(
+        # The durable direct-address preference — pinned identity (task 1.7).
+        canonical_key="preference.address",
+        content=(
+            'JARVIS uses "Sir" when addressing the user, and never uses the stored '
+            "name as a form of address."
+        ),
+        claude_md_anchor='JARVIS uses "Sir" when addressing the user',
+        value={"address": "Sir"},
+        predicate="address",
+        importance=1.0,
+    ),
     SeedPreference(
         canonical_key="preference.code_reuse",
         content=(
@@ -84,11 +105,11 @@ def seed_locked_preferences(scope: Optional[tuple[str, str]] = None) -> dict:
                 kind=KIND_PREFERENCE,
                 canonical_key=seed.canonical_key,
                 subject="user",
-                predicate="preference",
-                value={"text": seed.content},
+                predicate=seed.predicate,
+                value=seed.value or {"text": seed.content},
                 content=seed.content,
                 confidence=1.0,
-                importance=0.9,
+                importance=seed.importance,
             )
             apply_upsert(
                 conn, up, vec, scope=scope, source="claude_md",

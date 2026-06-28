@@ -31,6 +31,10 @@ class CompletionRequest(BaseModel):
     prompt: str = Field(..., min_length=1)
     max_output_tokens: Optional[int] = None
     correlation_id: Optional[str] = None
+    # First-class, optional, kept separate from prompt (never flattened in core):
+    # a non-sensitive persona and a bounded memory reference block.
+    system_prompt: Optional[str] = None
+    memory_context: Optional[str] = None
 
 
 @app.get("/health")
@@ -52,5 +56,10 @@ def ready(response: Response) -> dict:
 @app.post("/complete")
 def complete(req: CompletionRequest) -> dict:
     runtime = get_runtime(get_llm_settings())
-    result = runtime.complete(req.prompt, max_output_tokens=req.max_output_tokens)
+    result = runtime.complete(
+        req.prompt,
+        max_output_tokens=req.max_output_tokens,
+        system_prompt=req.system_prompt,
+        memory_context=req.memory_context,
+    )
     return result.as_dict()

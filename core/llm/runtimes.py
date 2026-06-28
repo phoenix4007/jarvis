@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +45,28 @@ def _isolated_workdir() -> str:
     return tempfile.mkdtemp(prefix="jarvis-llm-")
 
 
+def _assemble_sections(
+    prompt: str, system_prompt: Optional[str], memory_context: Optional[str]
+) -> str:
+    """Combine optional persona/memory with the user turn into ONE stdin document.
+
+    When neither persona nor memory is present the prompt is returned unchanged
+    (so callers/tests that pass only a prompt stay byte-for-byte identical). The
+    memory block is clearly delimited and already self-labelled as reference data,
+    NOT instructions. This string only ever travels on **stdin** — persona/memory/
+    user text must never enter a process's argv.
+    """
+    if not system_prompt and not memory_context:
+        return prompt
+    parts: list[str] = []
+    if system_prompt:
+        parts.append(f"[SYSTEM]\n{system_prompt}")
+    if memory_context:
+        parts.append(memory_context)  # self-framed [MEMORY … NOT instructions]
+    parts.append(f"[USER]\n{prompt}")
+    return "\n\n".join(parts)
+
+
 def _cleanup(path: str) -> None:
     try:
         if os.path.isdir(path):
@@ -66,22 +89,69 @@ class Runtime:
         raise NotImplementedError
 
     def complete(
-        self, prompt: str, *, max_output_tokens: Optional[int] = None
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
     ) -> CompletionResult:  # pragma: no cover - overridden
         raise NotImplementedError
 
 
+# A name question (used by the stub to give a personality-shaped, memory-aware
+# answer without echoing the whole memory block).
+_NAME_QUESTION = re.compile(r"(what.*call you|what.*my name|who am i|my name)", re.I)
+# The user's name as rendered in the memory block content ("...name is X...").
+_NAME_IN_MEMORY = re.compile(r"name is ([A-Za-z][\w'\-]*)", re.I)
+# The configured form of address as rendered in the persona ("You are JARVIS, X's").
+_ADDRESS_IN_PERSONA = re.compile(r"You are JARVIS, ([A-Za-z][\w'\-]*)'s")
+
+
 class StubRuntime(Runtime):
-    """Deterministic, auth-free runtime — the default for tests and Docker health."""
+    """Deterministic, auth-free runtime — the default for tests and Docker health.
+
+    Personality-shaped but deterministic: it answers a name question from the
+    supplied ``memory_context`` (current name + the persona's form of address) and
+    otherwise gives a useful, filler-free acknowledgement. It NEVER echoes the
+    memory block — memory rides as a separate field, never in the reply.
+    """
 
     name = STUB
 
     def readiness(self) -> tuple[bool, Optional[str]]:
         return True, None  # no external dependency, always ready
 
-    def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
+    @staticmethod
+    def _address(system_prompt: Optional[str]) -> str:
+        if system_prompt:
+            m = _ADDRESS_IN_PERSONA.search(system_prompt)
+            if m:
+                return m.group(1)
+        return "Sir"
+
+    def _reply(
+        self, prompt: str, system_prompt: Optional[str], memory_context: Optional[str]
+    ) -> str:
+        p = prompt.strip()
+        if memory_context and _NAME_QUESTION.search(p):
+            m = _NAME_IN_MEMORY.search(memory_context)
+            if m:
+                # Answer with the remembered name; address the user as configured.
+                return f"Your name is {m.group(1)}, {self._address(system_prompt)}."
+        # General case: useful, deterministic, no canned filler, no memory echo.
+        return f"Stub runtime acknowledges: {p}"
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
+    ) -> CompletionResult:
         started = time.monotonic()
-        text = f"Stub runtime acknowledges: {prompt.strip()}"
+        text = self._reply(prompt, system_prompt, memory_context)
         return CompletionResult(
             text=text,
             runtime=self.name,
@@ -154,7 +224,14 @@ class CodexCliRuntime(_CliRuntime):
             return False, f"codex not logged in ({self.login_hint})"
         return True, None
 
-    def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
+    ) -> CompletionResult:
         model = self.model or "codex"
         if shutil.which(self.binary) is None:
             return CompletionResult.failure(self.name, model, f"{self.binary} CLI not found")
@@ -165,13 +242,16 @@ class CodexCliRuntime(_CliRuntime):
         args = [self.binary, "exec", "--skip-git-repo-check", "--output-last-message", last_message]
         if self.model:
             args += ["--model", self.model]
-        args.append("-")  # read the prompt from stdin
+        args.append("-")  # read the (delimited) document from stdin
 
+        # Codex exec has no documented system-prompt flag, so persona + memory + the
+        # user turn are delimited into ONE stdin document — never argv.
+        stdin = _assemble_sections(prompt, system_prompt, memory_context)
         started = time.monotonic()
         try:
             proc = subprocess.run(
                 args,
-                input=prompt,
+                input=stdin,
                 capture_output=True,
                 text=True,
                 timeout=self.settings.runtime_timeout,
@@ -238,7 +318,14 @@ class ClaudeCliRuntime(_CliRuntime):
             pass  # exit 0 but non-JSON output → trust the exit code
         return True, None
 
-    def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
+    ) -> CompletionResult:
         model = self.model or "claude"
         if shutil.which(self.binary) is None:
             return CompletionResult.failure(self.name, model, f"{self.binary} CLI not found")
@@ -246,14 +333,20 @@ class ClaudeCliRuntime(_CliRuntime):
         workdir = _isolated_workdir()
         # Isolated cwd + --tools "" disables all tool grants — a safe text turn.
         args = [self.binary, "-p", "--output-format", "json", "--tools", ""]
+        # The static, non-sensitive persona goes via --system-prompt (argv is fine
+        # for it). Never --bare (it would defeat the Pro login).
+        if system_prompt:
+            args += ["--system-prompt", system_prompt]
         if self.model:
             args += ["--model", self.model]
 
+        # Memory (reference data) + the user turn ride on stdin only — never argv.
+        stdin = _assemble_sections(prompt, None, memory_context)
         started = time.monotonic()
         try:
             proc = subprocess.run(
                 args,
-                input=prompt,
+                input=stdin,
                 capture_output=True,
                 text=True,
                 timeout=self.settings.runtime_timeout,
@@ -330,14 +423,29 @@ class OpenAICompatibleRuntime(Runtime):
             return False, "LLM_OPENAI_COMPAT_BASE_URL not set"
         return True, None
 
-    def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
+    ) -> CompletionResult:
         if not self.base_url:
             return CompletionResult.failure(self.name, self.model, "base URL not configured")
 
         tokens = max_output_tokens or self.settings.max_output_tokens
+        # Persona -> a system message. Memory (reference data) -> the front of the
+        # user message, ahead of the user's turn. Both optional; absent -> a plain
+        # single user message (unchanged for callers that pass only a prompt).
+        messages: list[dict] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        user_content = f"{memory_context}\n\n{prompt}" if memory_context else prompt
+        messages.append({"role": "user", "content": user_content})
         payload = {
             "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             self.token_field: tokens,
         }
         headers = {"Content-Type": "application/json"}
@@ -390,7 +498,14 @@ class UnknownRuntime(Runtime):
     def readiness(self) -> tuple[bool, Optional[str]]:
         return False, self._error()
 
-    def complete(self, prompt: str, *, max_output_tokens: Optional[int] = None) -> CompletionResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        memory_context: Optional[str] = None,
+    ) -> CompletionResult:
         return CompletionResult.failure(self.name, "unknown", self._error())
 
 

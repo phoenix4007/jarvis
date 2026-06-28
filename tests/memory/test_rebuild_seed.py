@@ -55,7 +55,7 @@ def _status_count(scope, key, status):
 
 def test_rebuild_replays_supersession_and_retraction(db_available):
     scope = ("user", f"t-{uuid.uuid4().hex[:10]}")
-    store.learn_from_turn("my name is Fahad", scope=scope, source="test",
+    store.learn_from_turn("my name is Sir", scope=scope, source="test",
                           correlation_id=str(uuid.uuid4()))
     store.learn_from_turn("actually my name is Bilal", scope=scope, source="test",
                           correlation_id=str(uuid.uuid4()))

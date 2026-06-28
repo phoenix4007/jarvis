@@ -24,6 +24,7 @@ from core import conversation
 from core.memory.config import get_memory_settings
 from core.orchestrator import Orchestrator
 from core.readiness import readiness_report
+from features.personality import personality_readiness as _feature_personality_readiness
 
 _orchestrator = Orchestrator()
 
@@ -81,6 +82,11 @@ def _memory_readiness() -> tuple[bool, bool]:
     return schema, model
 
 
+def _personality_readiness() -> tuple[bool, bool, str]:
+    """(enabled, loaded, persona_version) — DB-free wrapper, monkeypatchable in tests."""
+    return _feature_personality_readiness()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _init_memory()
@@ -123,7 +129,11 @@ def ready(response: Response) -> dict:
     else:
         memory_schema, embedding_model = False, False
     memory_ready = not memory_enabled or (memory_schema and embedding_model)
-    is_ready = report.ready and memory_ready
+    # Personality gates only its prompt/profile initialization, never the greeting:
+    # an enabled persona that cannot build its system prompt makes core not-ready.
+    personality_enabled, personality_loaded, persona_version = _personality_readiness()
+    personality_ready = not personality_enabled or personality_loaded
+    is_ready = report.ready and memory_ready and personality_ready
     if not is_ready:
         response.status_code = 503
     return {
@@ -132,6 +142,9 @@ def ready(response: Response) -> dict:
         "memory_enabled": memory_enabled,
         "memory_schema": memory_schema,
         "embedding_model": embedding_model,
+        "personality_enabled": personality_enabled,
+        "personality_loaded": personality_loaded,
+        "persona_version": persona_version,
     }
 
 

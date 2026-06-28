@@ -1,6 +1,6 @@
 """Piper TTS — synthesize text to a WAV file.
 
-Wraps ``piper-tts`` (the engine Fahad selected). The voice model is loaded once
+Wraps ``piper-tts`` (the engine Sir selected). The voice model is loaded once
 and cached; ``synthesize_to_wav`` writes a correctly-formatted WAV and returns
 metadata (sample rate, duration) for event logging.
 

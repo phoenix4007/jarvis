@@ -47,7 +47,7 @@ jarvis/
     ├── JARVIS_PRD_MVP.md
     └── JARVIS_BUILD_GUIDE.md
 ```
-**Kickoff:** open **Codex** first (planner). Tell it: *"Read CLAUDE.md/AGENTS.md, the PRD, the Build Guide, and PROGRESS_LOG.md. Confirm the working rules, roles, and conventions. Then plan Week 1 and write the precise spec for task 1.1 — but route 1.1 itself to Claude Code (it's a critical-skeleton task)."* Then run 1.1 in **Claude Code**. Task 1.2 also routes to **Claude Code** by Fahad's preference; return to Codex for 1.3 onward unless PROGRESS_LOG says otherwise.
+**Kickoff:** open **Codex** first (planner). Tell it: *"Read CLAUDE.md/AGENTS.md, the PRD, the Build Guide, and PROGRESS_LOG.md. Confirm the working rules, roles, and conventions. Then plan Week 1 and write the precise spec for task 1.1 — but route 1.1 itself to Claude Code (it's a critical-skeleton task)."* Then run 1.1 in **Claude Code**. Task 1.2 also routes to **Claude Code** by Sir's preference; return to Codex for 1.3 onward unless PROGRESS_LOG says otherwise.
 
 ---
 
@@ -141,7 +141,7 @@ Each task lists the **instruction intent** and the **acceptance check**. Hand th
 | 1.3 | Add Whisper STT to the voice bridge | your speech is transcribed accurately |
 | 1.4 | Add openWakeWord wake word → record → transcribe | "Hey JARVIS" produces a transcript |
 | 1.5 | Wire voice bridge ↔ core ↔ LLM router (Codex bulk path) ↔ Piper | full spoken conversation loop works |
-| 1.6 | Build memory: event log + structured state + semantic vectors (pgvector), retrieval, end-of-session fact extraction | "my name is Fahad" → restart containers → JARVIS recalls it |
+| 1.6 | Build memory: event log + structured state + semantic vectors (pgvector), retrieval, end-of-session fact extraction | "my name is Sir" → restart containers → JARVIS recalls it |
 | 1.7 | Load personality + memory at startup | JARVIS boots with character and knows you |
 
 **Week 1 exit:** voice reliable 3 days, memory survives 5 restarts, zero crashes.

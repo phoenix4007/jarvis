@@ -40,6 +40,48 @@ def _patch_post(monkeypatch, resp):
     monkeypatch.setattr(client.httpx, "post", lambda *a, **kw: resp)
 
 
+# --- payload: separate first-class fields, never flattened ------------------
+
+def _capture_post(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        return _FakeResp(json_val={
+            "text": "ok", "runtime": "stub", "model": "stub",
+            "latency_s": 0.0, "status": "ok",
+        })
+
+    monkeypatch.setattr(client.httpx, "post", fake_post)
+    return captured
+
+
+def test_payload_keeps_fields_separate_and_unflattened(monkeypatch):
+    captured = _capture_post(monkeypatch)
+    client.complete(
+        "user turn", system_prompt="PERSONA",
+        memory_context="[MEMORY]ref[/MEMORY]", max_output_tokens=50,
+        settings=_settings(runtime="stub"),
+    )
+    body = captured["json"]
+    assert body["prompt"] == "user turn"  # NOT flattened
+    assert body["system_prompt"] == "PERSONA"
+    assert body["memory_context"] == "[MEMORY]ref[/MEMORY]"
+    assert body["max_output_tokens"] == 50
+    # Persona/memory never leak into the prompt field.
+    assert "MEMORY" not in body["prompt"] and "PERSONA" not in body["prompt"]
+
+
+def test_payload_omits_optional_fields_when_absent(monkeypatch):
+    captured = _capture_post(monkeypatch)
+    client.complete("just a turn", settings=_settings(runtime="stub"))
+    body = captured["json"]
+    assert body["prompt"] == "just a turn"
+    assert "system_prompt" not in body
+    assert "memory_context" not in body
+
+
 # --- transport errors -------------------------------------------------------
 
 def _raise_connection(*a, **kw):

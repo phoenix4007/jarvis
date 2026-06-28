@@ -108,7 +108,13 @@ def _received_payload(text: str, source: str, runtime: str, store_text: bool) ->
     return payload
 
 
-def _responded_payload(result: CompletionResult, speech: str, store_text: bool) -> dict:
+def _responded_payload(
+    result: CompletionResult,
+    speech: str,
+    store_text: bool,
+    persona_version: Optional[str] = None,
+    address: Optional[str] = None,
+) -> dict:
     payload = {
         "text_stored": store_text,
         "response_chars": len(speech),
@@ -116,11 +122,37 @@ def _responded_payload(result: CompletionResult, speech: str, store_text: bool) 
         "model": result.model,
         "latency_s": result.latency_s,
     }
+    # Persona provenance is metadata (version + the configured form of address);
+    # both are non-sensitive (config, not memory) and never a prompt/body.
+    if persona_version is not None:
+        payload["persona_version"] = persona_version
+    if address is not None:
+        payload["address"] = address
     if result.usage is not None:
         payload["usage"] = result.usage
     if store_text:
         payload["response_text"] = speech
     return payload
+
+
+def _persona() -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """(system_prompt, persona_version, address) for this turn — best-effort.
+
+    Disabled or broken personality returns all-None: the turn still runs (ordinary
+    memory unaffected), it just carries no system prompt and no persona metadata.
+    The persona is static + non-sensitive (no name, no memory) — see
+    features.personality.prompt.
+    """
+    try:
+        from features.personality import get_personality_settings, system_prompt
+        from features.personality.prompt import PERSONA_VERSION
+
+        settings = get_personality_settings()
+        if not settings.enabled:
+            return None, None, None
+        return system_prompt(settings), PERSONA_VERSION, settings.address_term
+    except Exception:
+        return None, None, None
 
 
 def _default_speak(text: str, correlation_id: Optional[str], causation_id: Optional[str]) -> None:
@@ -216,12 +248,19 @@ def handle_turn(
     # problem degrades to no context, never a failed turn.
     memory_context = _learn_and_recall(text, source, correlation_id, str(received_id))
 
+    # --- Persona stage ----------------------------------------------------
+    # The versioned system prompt is built per turn and passed SEPARATELY from the
+    # user text and the memory block, so the three stay distinct through the
+    # sidecar. Disabled personality simply sends no system prompt.
+    system_prompt, persona_version, address = _persona()
+
     # --- LLM stage --------------------------------------------------------
     try:
         result = complete_fn(
             text,
             max_output_tokens=llm_settings.max_output_tokens,
             correlation_id=correlation_id,
+            system_prompt=system_prompt,
             memory_context=memory_context,
         )
     except Exception as exc:  # unexpected client error
@@ -236,7 +275,7 @@ def handle_turn(
     responded_id = append_event(
         "conversation.responded",
         actor=ACTOR,
-        payload=_responded_payload(result, speech, convo.store_text),
+        payload=_responded_payload(result, speech, convo.store_text, persona_version, address),
         correlation_id=correlation_id,
         causation_id=str(received_id),
     )

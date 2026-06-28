@@ -6,7 +6,7 @@ transcription. Task 1.4 ends at transcript/events; task 1.5 consumes that and
 adds the core/router/response loop.
 
 > **Engine note (v4):** the wake engine is **openWakeWord** (open source,
-> on-device, ONNX). It replaced Picovoice/Porcupine because Fahad cannot use
+> on-device, ONNX). It replaced Picovoice/Porcupine because Sir cannot use
 > Picovoice for this personal project. openWakeWord ships a pretrained
 > "hey jarvis" model, needs no account/key, and runs fully local — so the design
 > below is unchanged except for the engine and its model handling.
@@ -145,7 +145,7 @@ Required checks:
 - `/listen` still works through the shared manager
 - openWakeWord local model load + predict smoke test inside the image
 
-Manual live acceptance (Fahad) — no key/files to provision, just opt in via
+Manual live acceptance (Sir) — no key/files to provision, just opt in via
 `.env`:
 
 - `VOICE_WAKE_ENABLED=true`

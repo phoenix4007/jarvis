@@ -101,20 +101,20 @@ def test_turn_stores_text_when_enabled(db_available, monkeypatch):
     speak = _SpeakRecorder()
 
     conversation.handle_turn(
-        "remember my name is Fahad",
+        "remember my name is Sir",
         "wake",
         cid,
         str(uuid.uuid4()),
-        complete_fn=lambda *a, **k: _ok_completion("Noted, Fahad."),
+        complete_fn=lambda *a, **k: _ok_completion("Noted, Sir."),
         speak_fn=speak,
     )
 
     received = query_events(event_type="conversation.received", correlation_id=cid)[0]
     responded = query_events(event_type="conversation.responded", correlation_id=cid)[0]
     assert received["payload"]["text_stored"] is True
-    assert received["payload"]["text"] == "remember my name is Fahad"
+    assert received["payload"]["text"] == "remember my name is Sir"
     assert responded["payload"]["text_stored"] is True
-    assert responded["payload"]["response_text"] == "Noted, Fahad."
+    assert responded["payload"]["response_text"] == "Noted, Sir."
 
 
 # --- Failure stages (LLM vs speech are distinguishable) --------------------
@@ -217,11 +217,11 @@ def test_turn_stores_trimmed_text_when_enabled(db_available, monkeypatch):
     speak = _SpeakRecorder()
 
     conversation.handle_turn(
-        "  remember my name is Fahad  ", "wake", cid, str(uuid.uuid4()),
+        "  remember my name is Sir  ", "wake", cid, str(uuid.uuid4()),
         complete_fn=lambda *a, **k: _ok_completion("Noted."), speak_fn=speak,
     )
     received = query_events(event_type="conversation.received", correlation_id=cid)[0]
-    assert received["payload"]["text"] == "remember my name is Fahad"  # stored trimmed
+    assert received["payload"]["text"] == "remember my name is Sir"  # stored trimmed
 
 
 # --- The real stub runtime drives a full turn (Task 1.5 acceptance runtime) -
@@ -260,3 +260,63 @@ def test_turn_through_real_stub_runtime(db_available, monkeypatch):
     # Causation chain: received <- seed transcription; responded <- received.
     assert str(received["causation_id"]) == seed
     assert str(responded["causation_id"]) == str(received["id"])
+
+
+# --- Persona transport (task 1.7) ------------------------------------------
+
+def test_persona_enabled_builds_system_prompt(monkeypatch):
+    monkeypatch.delenv("PERSONALITY_ENABLED", raising=False)  # default: enabled
+    sp, version, address = conversation._persona()
+    assert sp and "JARVIS" in sp
+    assert version
+    assert address == "Sir"
+
+
+def test_persona_disabled_returns_all_none(monkeypatch):
+    monkeypatch.setenv("PERSONALITY_ENABLED", "false")
+    assert conversation._persona() == (None, None, None)
+
+
+def test_turn_passes_system_prompt_and_records_persona_metadata(db_available, monkeypatch):
+    monkeypatch.delenv("PERSONALITY_ENABLED", raising=False)  # enabled
+    monkeypatch.delenv("CONVERSATION_STORE_TEXT", raising=False)
+    cid = str(uuid.uuid4())
+    seen = {}
+
+    def capture(prompt, **kwargs):
+        seen["system_prompt"] = kwargs.get("system_prompt")
+        return _ok_completion("Noted.")
+
+    conversation.handle_turn(
+        "hello", "wake", cid, str(uuid.uuid4()),
+        complete_fn=capture, speak_fn=_SpeakRecorder(),
+    )
+    # The persona is built and passed SEPARATELY from the user text.
+    assert seen["system_prompt"] and "JARVIS" in seen["system_prompt"]
+    # responded carries persona provenance (metadata only — no prompt/body).
+    responded = query_events(event_type="conversation.responded", correlation_id=cid)[0]
+    assert responded["payload"]["persona_version"]
+    assert responded["payload"]["address"] == "Sir"
+    assert "system_prompt" not in responded["payload"]
+
+
+def test_disabled_personality_sends_no_system_prompt(db_available, monkeypatch):
+    monkeypatch.setenv("PERSONALITY_ENABLED", "false")
+    monkeypatch.delenv("CONVERSATION_STORE_TEXT", raising=False)
+    cid = str(uuid.uuid4())
+    seen = {}
+
+    def capture(prompt, **kwargs):
+        seen["system_prompt"] = kwargs.get("system_prompt")
+        seen["memory_context"] = kwargs.get("memory_context")  # ordinary memory still flows
+        return _ok_completion("ok")
+
+    conversation.handle_turn(
+        "hello", "wake", cid, str(uuid.uuid4()),
+        complete_fn=capture, speak_fn=_SpeakRecorder(),
+    )
+    assert seen["system_prompt"] is None
+    assert "memory_context" in seen  # memory stage still ran (kwarg present)
+    responded = query_events(event_type="conversation.responded", correlation_id=cid)[0]
+    assert "persona_version" not in responded["payload"]
+    assert "address" not in responded["payload"]

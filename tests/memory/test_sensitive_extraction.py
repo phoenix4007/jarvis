@@ -54,8 +54,8 @@ def test_sensitive_match_never_carries_the_value():
 @pytest.mark.parametrize(
     "text",
     [
-        "my name is Fahad",
-        "call me Fahad",
+        "my name is Sir",
+        "call me Sir",
         "i prefer dark roast coffee",
         "don't waste time on pointless hardening",
         "remember that i park in lot B",
@@ -70,17 +70,17 @@ def test_legitimate_turns_not_flagged(text):
 # --- extraction: clear signals only -----------------------------------------
 
 def test_extract_identity_fact():
-    ex = extract("My name is Fahad")
+    ex = extract("My name is Sir")
     assert not ex.is_sensitive and len(ex.upserts) == 1
     up = ex.upserts[0]
     assert up.kind == "fact" and up.canonical_key == "user.name"
-    assert up.value == {"name": "Fahad"}
-    assert "Fahad" in up.content
+    assert up.value == {"name": "Sir"}
+    assert "Sir" in up.content
 
 
 def test_extract_name_stops_at_conjunction():
-    up = extract("my name is Fahad and i like tea").upserts[0]
-    assert up.value == {"name": "Fahad"}
+    up = extract("my name is Sir and i like tea").upserts[0]
+    assert up.value == {"name": "Sir"}
 
 
 def test_extract_preference_positive_and_imperative():
@@ -92,7 +92,7 @@ def test_extract_preference_positive_and_imperative():
 
 
 def test_extract_explicit_remember_routes_to_fact():
-    up = extract("remember that my name is Fahad").upserts[0]
+    up = extract("remember that my name is Sir").upserts[0]
     assert up.canonical_key == "user.name" and up.confidence >= 0.9
 
 
@@ -115,5 +115,5 @@ def test_extract_ignores_uncertain():
 
 def test_extract_sensitive_short_circuits_everything():
     # Even a clear name is refused when the turn also carries a secret.
-    ex = extract("my name is Fahad and my password is hunter2value")
+    ex = extract("my name is Sir and my password is hunter2value")
     assert ex.is_sensitive and ex.upserts == [] and ex.forgets == []

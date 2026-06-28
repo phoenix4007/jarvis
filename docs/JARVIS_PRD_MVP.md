@@ -1,7 +1,7 @@
 # JARVIS — MVP PRD
 ## Autonomous Personal Agent
 
-**Owner:** Fahad · Karachi · **Linux (Ubuntu)**
+**Owner:** Sir · Karachi · **Linux (Ubuntu)**
 **Date:** May 2026
 **Scope:** 4-week MVP. Wealth-scaling deferred to v2.
 
@@ -107,7 +107,7 @@ Containers persist data to named volumes; volumes are in the daily backup. On th
 
 **Retrieval before decisions:** hybrid recall (semantic + keyword FTS + structured) runs before any non-trivial decision, so JARVIS acts on what it already knows.
 
-**Preferences are first-class memory.** Fahad's durable preferences live in structured memory and are respected by both JARVIS at runtime and the coding agents at build time (mirrored in `CLAUDE.md`). Seed preferences: extract only the useful part of open-source code — never vendor whole repos; keep the repo clean; consistent naming over shortcuts; direct concise communication. New preferences are captured as they're expressed and never forgotten (P6).
+**Preferences are first-class memory.** Sir's durable preferences live in structured memory and are respected by both JARVIS at runtime and the coding agents at build time (mirrored in `CLAUDE.md`). Seed preferences: extract only the useful part of open-source code — never vendor whole repos; keep the repo clean; consistent naming over shortcuts; direct concise communication. New preferences are captured as they're expressed and never forgotten (P6).
 
 ### Code Organization & Naming (binding from task 1.1)
 JARVIS is a **core** plus a set of **features**. Trading is one feature among many — never special-cased. Every feature is a self-contained folder implementing the same contract, so adding capabilities later is "drop in a folder," not core surgery.
@@ -230,7 +230,7 @@ None of this is started until the MVP runs stably for two weeks.
 | 3 | Whisper STT + transcribe | your voice transcribed accurately |
 | 4 | openWakeWord wake word → record → Whisper | "Hey JARVIS" → transcript |
 | 5 | Router (Codex bulk path) → response → Piper | full voice loop end-to-end |
-| 6 | Memory tables + store/retrieve | "my name is Fahad" → restart → recalled |
+| 6 | Memory tables + store/retrieve | "my name is Sir" → restart → recalled |
 | 7 | Personality + memory at startup | boots with character, knows you |
 
 **End of Week 1:** JARVIS hears you, responds with character, remembers you.

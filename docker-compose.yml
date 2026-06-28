@@ -75,6 +75,15 @@ services:
       MEMORY_RECALL_MMR_LAMBDA: ${MEMORY_RECALL_MMR_LAMBDA:-0.7}
       MEMORY_RRF_K: ${MEMORY_RRF_K:-60}
       MEMORY_CONTEXT_MAX_CHARS: ${MEMORY_CONTEXT_MAX_CHARS:-800}
+      # Personality (task 1.7): first-class persona system prompt, on by default.
+      # The startup greeting is opt-in (a fresh boot never speaks on its own) and
+      # never gates readiness. Address is config (the trusted system prompt), not
+      # memory — the stored name is never used as a form of address.
+      PERSONALITY_ENABLED: ${PERSONALITY_ENABLED:-true}
+      PERSONALITY_ADDRESS: ${PERSONALITY_ADDRESS:-Sir}
+      PERSONALITY_STARTUP_GREETING_ENABLED: ${PERSONALITY_STARTUP_GREETING_ENABLED:-false}
+      PERSONALITY_STARTUP_GREETING_WAIT_SECONDS: ${PERSONALITY_STARTUP_GREETING_WAIT_SECONDS:-180}
+      PERSONALITY_STARTUP_GREETING_POLL_SECONDS: ${PERSONALITY_STARTUP_GREETING_POLL_SECONDS:-5}
     depends_on:
       jarvis-postgres:
         condition: service_healthy
@@ -210,7 +219,7 @@ services:
       VOICE_TURN_ENABLED: ${VOICE_TURN_ENABLED:-true}
       VOICE_LISTEN_TURN_ENABLED: ${VOICE_LISTEN_TURN_ENABLED:-false}
       VOICE_TURN_TIMEOUT: ${VOICE_TURN_TIMEOUT:-120}
-      # Wake word (openWakeWord, local/offline) is private by default; Fahad opts
+      # Wake word (openWakeWord, local/offline) is private by default; Sir opts
       # in from .env. The model is baked into the image — no key, no host mount.
       VOICE_WAKE_ENABLED: ${VOICE_WAKE_ENABLED:-false}
       VOICE_WAKE_AUTOSTART: ${VOICE_WAKE_AUTOSTART:-true}

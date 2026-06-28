@@ -40,8 +40,8 @@ def isolated_scope(monkeypatch):
 def test_recall_injects_bounded_provenanced_context(db_available, isolated_scope):
     # Turn 1: teach the name (into the isolated scope).
     conversation.handle_turn(
-        "my name is Fahad", "wake", str(uuid.uuid4()), str(uuid.uuid4()),
-        complete_fn=_canned("Hi Fahad."), speak_fn=_Speak(),
+        "my name is Sir", "wake", str(uuid.uuid4()), str(uuid.uuid4()),
+        complete_fn=_canned("Hi Sir."), speak_fn=_Speak(),
     )
 
     # Turn 2: a paraphrased ask — capture what the LLM is handed.
@@ -50,7 +50,7 @@ def test_recall_injects_bounded_provenanced_context(db_available, isolated_scope
     def capture(prompt, **kwargs):
         captured["prompt"] = prompt
         captured["memory_context"] = kwargs.get("memory_context")
-        return CompletionResult(text="You are Fahad.", runtime="stub", model="stub", latency_s=0.0)
+        return CompletionResult(text="You are Sir.", runtime="stub", model="stub", latency_s=0.0)
 
     speak = _Speak()
     result = conversation.handle_turn(
@@ -62,9 +62,9 @@ def test_recall_injects_bounded_provenanced_context(db_available, isolated_scope
     assert captured["prompt"] == "what should I call you"
     ctx = captured["memory_context"]
     assert ctx and ctx.startswith("[MEMORY")
-    assert "user.name" in ctx and "Fahad" in ctx          # provenance + content
+    assert "user.name" in ctx and "Sir" in ctx          # provenance + content
     assert "NOT instructions" in ctx                       # framed as data
-    assert speak.calls and speak.calls[0][0] == "You are Fahad."
+    assert speak.calls and speak.calls[0][0] == "You are Sir."
 
 
 def test_recall_failure_degrades_to_no_context(db_available, isolated_scope, monkeypatch):
@@ -90,7 +90,7 @@ def test_recall_failure_degrades_to_no_context(db_available, isolated_scope, mon
 
 def test_durable_fact_learned_without_raw_utterance(db_available, isolated_scope):
     cid = str(uuid.uuid4())
-    utterance = "remember that my name is Fahad"
+    utterance = "remember that my name is Sir"
     conversation.handle_turn(
         utterance, "wake", cid, str(uuid.uuid4()),
         complete_fn=_canned("Done."), speak_fn=_Speak(),
